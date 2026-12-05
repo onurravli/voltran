@@ -112,7 +112,9 @@ Voltran runs the same way on Linux, with these differences:
   but nothing is expanded (`~`, `$VAR`), and Voltran sets `--settings`, `--session-id`, `--resume`
   and `--continue` itself. A command that starts with `opencode`, such as `opencode --auto` or
   `opencode mini --model anthropic/claude-sonnet-4-5`, does the same for OpenCode; Voltran sets
-  `--standalone`, `--server`, `--session`, `--continue` and `--fork` there.
+  `--standalone`, `--server`, `--session`, `--continue` and `--fork` there. Codex commands also open
+  agent panes with options such as `codex --sandbox workspace-write`. Voltran owns their session
+  and working folder; send prompts inside the pane.
 - **Workspace**: a named screen that shows panes from any projects side by side, such as two agents
   from one repository next to the dev server of another. It only points at the panes: they keep
   running in their own sessions and show there too.
@@ -564,12 +566,16 @@ packages/
   file and its folder read-only on disk and expires if the window goes away. A project's notes are
   `~/.voltran/project-notes/<project>/notes.md` and work the same way, with permission for that
   project's folder only.
-- **Codex status.** Voltran starts Codex with its hooks as `-c` overrides, which add to your own
+- **Codex status and resume.** Voltran starts Codex with its hooks as `-c` overrides, which add to your own
   hooks. Codex runs a hook only after you trust it: the first Codex pane asks "Hooks need review",
   and **Trust all and continue** lets every later pane report prompts, tools, approval requests
   and the end of each turn. Until then, and when you decline, the pane gets its status from the
   terminal like other agents, and a finished turn reminds you to trust the hooks in `/hooks`. With
-  overrides on its command line, Codex runs without its shared background server and says so as a
+  trusted hooks reporting, Voltran records the exact conversation ID and resumes it when the pane
+  starts again. Without trusted hooks, Voltran also recovers the exact session from Codex shell
+  snapshots that identify the pane. The pane header shows **Hooks connected** or **Estimated status**.
+  With overrides on its command line,
+  Codex runs without its shared background server and says so as a
   startup warning; the hooks need that, since they find their pane through its environment.
 - **Other agents.** Status comes from the terminal: streaming output means working, a quiet period
   after work means finished, and a terminal bell means the agent needs input.

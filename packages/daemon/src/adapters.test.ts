@@ -10,6 +10,7 @@ import {
     claudeHookSettings,
     CODEX_HOOK_EVENTS,
     codexHookArgs,
+    codexArgsProblem,
     NOTES_HOOK,
     type NotesPaths,
     OPENCODE_PLUGIN,
@@ -128,6 +129,52 @@ describe('claude adapter', () => {
 });
 
 describe('codex adapter', () => {
+    it('passes options and resumes only a validated, recorded session', () => {
+        const launch = (agentSessionId: string | null, agentResumable: boolean) =>
+            adapterFor('codex').launch({
+                pane: {
+                    id: 'p',
+                    sessionId: 's',
+                    adapter: 'codex',
+                    title: 'Codex',
+                    command: '--model "a b" -c model_reasoning_effort="high"',
+                    cwd: '/tmp',
+                    agentSessionId,
+                    agentResumable,
+                    ended: false,
+                    createdAt: 0,
+                },
+                shell: '/bin/sh',
+                subagentRunning: false,
+                baseEnv: {},
+                notesFile: null,
+                notesGuide: null,
+                projectNotesFile: null,
+                projectNotesGuide: null,
+            }).args;
+        const id = '019aaaab-1234-7890-abcd-123456789abc';
+        const options = ['--model', 'a b', '-c', 'model_reasoning_effort=high'];
+        expect(launch(id, true)).toEqual([...codexHookArgs(), 'resume', id, ...options]);
+        expect(launch(id, false)).toEqual([...codexHookArgs(), ...options]);
+        expect(launch('--last', true)).toEqual([...codexHookArgs(), ...options]);
+        expect(launch(null, true)).toEqual([...codexHookArgs(), ...options]);
+    });
+
+    it('validates options without allowing session, directory or hook overrides', () => {
+        expect(codexArgsProblem('--model "a b" --sandbox workspace-write -c model_reasoning_effort="high"')).toBeNull();
+        expect(codexArgsProblem('-mfoo --search --add-dir /tmp')).toBeNull();
+        for (const args of ['resume --last', 'exec hello', '--model foo resume', '-- hello', '--model "oops']) {
+            expect(codexArgsProblem(args)).not.toBeNull();
+        }
+        for (const args of ['--cd=/tmp', '-C/tmp', '--worktree', '--remote ws://localhost', '--cloud', '--last']) {
+            expect(codexArgsProblem(args)).toContain('is set by Voltran');
+        }
+        expect(codexArgsProblem('-c hooks.Stop=[]')).toBe('hooks are set by Voltran');
+        expect(codexArgsProblem('--config=hooks=[]')).toBe('hooks are set by Voltran');
+        expect(codexArgsProblem('-chooks.Stop=[]')).toBe('hooks are set by Voltran');
+        expect(codexArgsProblem('--model')).toBe('--model needs a value');
+    });
+
     it('adds the same hook command for every pane, one -c override per event', () => {
         const args = codexHookArgs();
         expect(args).toHaveLength(CODEX_HOOK_EVENTS.length * 2);

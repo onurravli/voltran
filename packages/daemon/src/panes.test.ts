@@ -241,6 +241,38 @@ describe('PaneManager', () => {
         expect(view(manager, pane.id).status).toBe('idle');
     });
 
+    it('records the exact Codex session and exposes trusted hook health', () => {
+        const { manager, recorded } = setup();
+        const pane = makePane({ adapter: 'codex', command: null });
+        manager.add(pane);
+        const runtime = (manager as unknown as Internals).runtimes.get(pane.id)!;
+        runtime.hookSecret = 'per-spawn-secret';
+        const report = (event: string, payload: Record<string, unknown>) =>
+            manager.hook(pane.id, 'per-spawn-secret', event, payload);
+        expect(view(manager, pane.id).hookStatus).toBe('pending');
+        expect(manager.hook(pane.id, 'wrong-secret!!!!', 'SessionStart', {})).toBe(false);
+        expect(view(manager, pane.id).hookStatus).toBe('pending');
+        const id = '019aaaab-1234-7890-abcd-123456789abc';
+        report('SessionStart', { session_id: id });
+        expect(view(manager, pane.id)).toMatchObject({
+            hookStatus: 'connected',
+            agentSessionId: id,
+            agentResumable: false,
+        });
+        report('UserPromptSubmit', { session_id: id, prompt: 'fix it' });
+        expect(recorded.records.at(-1)).toMatchObject({ agentSessionId: id, agentResumable: true });
+        report('Stop', { session_id: '--last', last_assistant_message: 'Done.' });
+        expect(view(manager, pane.id)).toMatchObject({ agentSessionId: id, status: 'done' });
+        report('Interrupt', { session_id: id });
+        expect(view(manager, pane.id).status).toBe('idle');
+        const next = '019aaaab-1234-7890-abcd-123456789abd';
+        report('SessionStart', { session_id: next, source: 'clear' });
+        expect(recorded.records.at(-1)).toMatchObject({ agentSessionId: next, agentResumable: false });
+        const restored = setup().manager;
+        restored.add(manager.pane(pane.id)!);
+        expect(view(restored, pane.id)).toMatchObject({ hookStatus: 'pending', agentSessionId: next });
+    });
+
     it('lists the running subagents a Claude pane reports through its hooks', () => {
         const { manager } = setup();
         const pane = makePane({ adapter: 'claude', command: null });

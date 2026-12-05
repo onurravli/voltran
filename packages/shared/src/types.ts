@@ -269,6 +269,7 @@ export interface SlashCommand {
 }
 
 export interface PaneRuntimeState {
+    hookStatus?: 'pending' | 'connected';
     status: PaneStatus;
     statusAt: number;
     detail: string | null;

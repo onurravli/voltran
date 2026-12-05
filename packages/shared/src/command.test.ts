@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { commandPane } from './command.ts';
 
 describe('commandPane', () => {
+    it('recognizes Codex options as an agent pane', () => {
+        expect(commandPane('codex --model "a b"')).toEqual({ adapter: 'codex', command: '--model "a b"' });
+    });
+
     it('opens a Claude Code pane for a claude command and keeps its arguments', () => {
         expect(commandPane('claude')).toEqual({ adapter: 'claude' });
         expect(commandPane('claude --plugin-dir ./plugins/x')).toEqual({

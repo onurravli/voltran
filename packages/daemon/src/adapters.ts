@@ -110,10 +110,19 @@ const DEFINITIONS: AdapterDefinition[] = [
         label: 'Codex',
         kind: 'agent',
         statusSource: 'heuristic',
-        resumable: false,
+        resumable: true,
         reportsHooks: true,
         binary: 'codex',
-        launch: () => ({ file: 'codex', args: codexHookArgs() }),
+        launch: ({ pane }) => ({
+            file: 'codex',
+            args: [
+                ...codexHookArgs(),
+                ...(pane.agentResumable && isCodexSessionId(pane.agentSessionId)
+                    ? ['resume', pane.agentSessionId]
+                    : []),
+                ...(splitArgs(pane.command ?? '') ?? []),
+            ],
+        }),
     },
     {
         id: 'antigravity',
@@ -293,6 +302,61 @@ export function opencodeArgsProblem(text: string): string | null {
             : `opencode ${first} does not open OpenCode's interface; run it as a command instead`;
     }
     return ownedFlagProblem(args, OPENCODE_OWNED_FLAGS);
+}
+
+export const isCodexSessionId = (value: unknown): value is string =>
+    typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+
+export function codexArgsProblem(text: string): string | null {
+    const args = splitArgs(text);
+    if (!args) {
+        return 'the Codex arguments have an unterminated quote';
+    }
+    const owned = ownedFlagProblem(args, ['--cd', '-C', '--worktree', '--remote', '--cloud', '--last']);
+    if (owned) {
+        return owned;
+    }
+    const values = [
+        '--model',
+        '-m',
+        '--profile',
+        '-p',
+        '--sandbox',
+        '-s',
+        '--ask-for-approval',
+        '-a',
+        '--config',
+        '-c',
+        '--enable',
+        '--disable',
+        '--local-provider',
+        '--add-dir',
+    ];
+    for (let index = 0; index < args.length; index++) {
+        const arg = args[index];
+        const flag = arg.split('=')[0];
+        if (!arg.startsWith('-') || arg === '--') {
+            return 'Codex panes take options only; send prompts in the pane and run subcommands as a command';
+        }
+        if (/^-C.+/.test(arg)) {
+            return '-C is set by Voltran';
+        }
+        const shortValue = values.find((value) => value.length === 2 && arg.startsWith(value) && arg.length > 2);
+        if (values.includes(flag) || shortValue) {
+            const value = shortValue
+                ? arg.slice(2)
+                : arg.includes('=')
+                  ? arg.slice(arg.indexOf('=') + 1)
+                  : args[++index];
+            if (!value) {
+                return `${flag} needs a value`;
+            }
+            if ((flag === '--config' || arg.startsWith('-c')) && /^\s*hooks(?:\s*[.=]|\s*$)/.test(value)) {
+                return 'hooks are set by Voltran';
+            }
+        }
+    }
+    return null;
 }
 
 function ownedFlagProblem(args: string[], flags: string[]): string | null {

@@ -11,6 +11,7 @@ import {
     claudeConfigDir,
     isClaudeHookEvent,
     isCodexHookEvent,
+    isCodexSessionId,
     isOpencodeEvent,
     resolveBinary,
     TASK_SCRIPT,
@@ -19,6 +20,7 @@ import {
     type OpencodeEvent,
 } from './adapters.ts';
 import { safeEqual } from './security.ts';
+import { findCodexSession } from './codex-session.ts';
 import { ActivityTracker, claudeTransition, codexTransition, OpencodeStatus, type StatusChange } from './status.ts';
 import { SubagentTracker, type SubagentLocation, type SubagentTranscript } from './subagents.ts';
 import {
@@ -147,7 +149,13 @@ export class PaneManager {
     }
 
     views(): (Pane & PaneRuntimeState)[] {
-        return [...this.runtimes.values()].map((runtime) => ({ ...runtime.pane, ...runtime.state }));
+        return [...this.runtimes.values()].map((runtime) => ({
+            ...runtime.pane,
+            ...runtime.state,
+            ...(runtime.pane.adapter === 'codex'
+                ? { hookStatus: runtime.hooked ? ('connected' as const) : ('pending' as const) }
+                : {}),
+        }));
     }
 
     pane(id: string): Pane | null {
@@ -374,6 +382,13 @@ export class PaneManager {
             runtime.tracker?.dispose();
             runtime.tracker = null;
         }
+        if (isCodexSessionId(payload.session_id) && payload.session_id !== runtime.pane.agentSessionId) {
+            this.updateRecord(runtime, { agentSessionId: payload.session_id, agentResumable: false });
+        }
+        if (isCodexSessionId(payload.session_id) && event !== 'SessionStart' && !runtime.pane.agentResumable) {
+            this.updateRecord(runtime, { agentResumable: true });
+        }
+        this.options.onChange();
         const change = codexTransition(event, payload, runtime.state.status);
         if (change) {
             this.setStatus(runtime, change);
@@ -565,6 +580,7 @@ export class PaneManager {
     }
 
     private spawn(runtime: Runtime): void {
+        this.recoverCodexSession(runtime);
         const { pane } = runtime;
         const adapter = adapterFor(pane.adapter);
         if (adapter.kind === 'page') {
@@ -689,7 +705,16 @@ export class PaneManager {
         return file;
     }
 
+    private recoverCodexSession(runtime: Runtime): void {
+        if (runtime.pane.adapter !== 'codex' || runtime.hooked || runtime.pane.agentResumable) return;
+        const sessionId = findCodexSession(this.options.baseEnv, runtime.pane.id, runtime.hookSecret);
+        if (sessionId && (sessionId !== runtime.pane.agentSessionId || !runtime.pane.agentResumable)) {
+            this.updateRecord(runtime, { agentSessionId: sessionId, agentResumable: true });
+        }
+    }
+
     private stopProcess(runtime: Runtime): void {
+        this.recoverCodexSession(runtime);
         runtime.generation += 1;
         runtime.hookSecret = null;
         this.hookHeader(runtime.pane.id, null);
@@ -807,6 +832,7 @@ export class PaneManager {
             if (!runtime.pty) {
                 continue;
             }
+            this.recoverCodexSession(runtime);
             const adapter = adapterFor(runtime.pane.adapter);
             const quietFor = now - runtime.lastOutputAt;
             if (

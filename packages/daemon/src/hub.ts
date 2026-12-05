@@ -61,6 +61,7 @@ import {
 import {
     adapterFor,
     claudeArgsProblem,
+    codexArgsProblem,
     claudeConfigDir,
     isAdapterId,
     isClaudeHookEvent,
@@ -1286,9 +1287,17 @@ export class Hub {
         if (spec.adapter === 'preview') {
             this.requirePreviewUrl(spec.command);
         }
-        if ((spec.adapter === 'claude' || spec.adapter === 'opencode') && spec.command !== undefined) {
+        if (
+            (spec.adapter === 'claude' || spec.adapter === 'opencode' || spec.adapter === 'codex') &&
+            spec.command !== undefined
+        ) {
             const command = requireString(spec.command, 'command', MAX_COMMAND);
-            const problem = spec.adapter === 'claude' ? claudeArgsProblem(command) : opencodeArgsProblem(command);
+            const problem =
+                spec.adapter === 'claude'
+                    ? claudeArgsProblem(command)
+                    : spec.adapter === 'codex'
+                      ? codexArgsProblem(command)
+                      : opencodeArgsProblem(command);
             if (problem) {
                 throw new HttpError(400, problem);
             }
@@ -1308,7 +1317,7 @@ export class Hub {
 
     private insertPaneRecord(session: Session, spec: PaneSpec): Pane {
         const adapter = adapterFor(spec.adapter);
-        const takesArgs = spec.adapter === 'claude' || spec.adapter === 'opencode';
+        const takesArgs = spec.adapter === 'claude' || spec.adapter === 'opencode' || spec.adapter === 'codex';
         const command =
             spec.adapter === 'preview'
                 ? this.requirePreviewUrl(spec.command)

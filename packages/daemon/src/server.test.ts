@@ -140,16 +140,17 @@ const FAKE_CODEX = `#!/bin/sh
 echo "fake codex"
 exec node -e '
 const { execSync } = require("child_process");
+console.log("codex args: " + JSON.stringify(process.argv.slice(1)));
 const hooks = {};
 for (const arg of process.argv) {
     const match = /^hooks\\.(\\w+)=.*command=("(?:[^"\\\\]|\\\\.)*")/.exec(arg);
     if (match) hooks[match[1]] = JSON.parse(match[2]);
 }
 const run = (event, payload) => execSync(hooks[event], { input: JSON.stringify(payload), shell: "/bin/sh" });
-run("SessionStart", { session_id: "s1", hook_event_name: "SessionStart", source: "startup" });
-run("UserPromptSubmit", { session_id: "s1", turn_id: "t1", prompt: "bump postgres" });
-run("PermissionRequest", { session_id: "s1", turn_id: "t1", tool_name: "shell", tool_input: { description: "Run terraform plan" } });
-setTimeout(() => run("Stop", { session_id: "s1", turn_id: "t1", last_assistant_message: "Plan is clean." }), 1500);
+run("SessionStart", { session_id: "019aaaab-1234-7890-abcd-123456789abc", hook_event_name: "SessionStart", source: "startup" });
+run("UserPromptSubmit", { session_id: "019aaaab-1234-7890-abcd-123456789abc", turn_id: "t1", prompt: "bump postgres" });
+run("PermissionRequest", { session_id: "019aaaab-1234-7890-abcd-123456789abc", turn_id: "t1", tool_name: "shell", tool_input: { description: "Run terraform plan" } });
+setTimeout(() => run("Stop", { session_id: "019aaaab-1234-7890-abcd-123456789abc", turn_id: "t1", last_assistant_message: "Plan is clean." }), 1500);
 setTimeout(() => {}, 30000);
 ' -- "$@"
 `;
@@ -1325,16 +1326,25 @@ describe('agent panes', () => {
         expect(existsSync(join(home, 'data', 'project-notes', project.id))).toBe(false);
     });
 
-    it('track Codex status through the hooks Voltran passes it, once they report', async () => {
+    it('tracks Codex hooks, arguments and exact-session resume across a process restart', async () => {
         const { body: state } = await api<AppState>('GET', '/api/state');
         const { body: session } = await api<Session>('POST', '/api/sessions', {
             projectId: state.projects[0].id,
             title: 'codex',
-            panes: [{ adapter: 'codex' }],
+            panes: [{ adapter: 'codex', command: '--model "a b"' }],
         });
+        for (const command of ['resume --last', '--cd /tmp', '--model "oops']) {
+            expect((await api('POST', `/api/sessions/${session.id}/panes`, { adapter: 'codex', command })).status).toBe(
+                400,
+            );
+        }
         const paneId = session.layout?.type === 'pane' ? session.layout.paneId : '';
         const socket = new WebSocket(`ws://127.0.0.1:${port}/ws/panes/${paneId}`, {
             headers: { Authorization: `Bearer ${daemon.token}` },
+        });
+        let output = '';
+        socket.on('message', (data, binary) => {
+            if (binary) output += data.toString();
         });
         await new Promise((resolveOpen) => socket.on('open', resolveOpen));
         socket.send(JSON.stringify({ type: 'resize', cols: 100, rows: 30 }));
@@ -1344,7 +1354,20 @@ describe('agent panes', () => {
         await until(async () => (await pane())?.status === 'needs-input');
         expect(await pane()).toMatchObject({ status: 'needs-input', detail: 'Run terraform plan' });
         await until(async () => (await pane())?.status === 'done');
-        expect(await pane()).toMatchObject({ status: 'done', detail: 'Plan is clean.' });
+        expect(await pane()).toMatchObject({
+            status: 'done',
+            detail: 'Plan is clean.',
+            hookStatus: 'connected',
+            command: '--model "a b"',
+            agentSessionId: '019aaaab-1234-7890-abcd-123456789abc',
+            agentResumable: true,
+        });
+        expect(output).toContain('"--model"');
+        expect(output).toContain('"a b"');
+        output = '';
+        expect((await api('POST', `/api/panes/${paneId}/restart`)).status).toBe(200);
+        await until(() => output.includes('"resume","019aaaab-1234-7890-abcd-123456789abc"'));
+        await until(async () => (await pane())?.hookStatus === 'connected');
 
         const forged = await fetch(`${base}/api/hooks/${paneId}/Stop`, {
             method: 'POST',

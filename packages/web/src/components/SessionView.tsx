@@ -433,6 +433,18 @@ export function PaneBox({ pane, host }: { pane: PaneView; host: PaneHost }) {
                         {paneSummary(pane, adapter?.kind)}
                     </span>
                 )}
+                {pane.adapter === 'codex' && pane.pid !== null ? (
+                    <span
+                        className="pane__summary"
+                        title={
+                            pane.hookStatus === 'connected'
+                                ? 'Codex is reporting status through trusted Voltran hooks'
+                                : 'Status is estimated from terminal activity. Trust Voltran hooks in Codex with /hooks for exact status and resume.'
+                        }
+                    >
+                        {pane.hookStatus === 'connected' ? 'Hooks connected' : 'Estimated status'}
+                    </span>
+                ) : null}
                 {queued > 0 || taskRunning ? (
                     <button
                         type="button"
