@@ -32,8 +32,14 @@ function decrypt(body: Buffer, receiverPrivate: string, sub: PushSubscription): 
     const senderKey = body.subarray(21, 21 + keyLength);
     const ecdh = createECDH('prime256v1');
     ecdh.setPrivateKey(Buffer.from(receiverPrivate, 'base64url'));
-    const keyInfo = Buffer.concat([Buffer.from('WebPush: info\0'), Buffer.from(sub.keys.p256dh, 'base64url'), senderKey]);
-    const ikm = Buffer.from(hkdfSync('sha256', ecdh.computeSecret(senderKey), Buffer.from(sub.keys.auth, 'base64url'), keyInfo, 32));
+    const keyInfo = Buffer.concat([
+        Buffer.from('WebPush: info\0'),
+        Buffer.from(sub.keys.p256dh, 'base64url'),
+        senderKey,
+    ]);
+    const ikm = Buffer.from(
+        hkdfSync('sha256', ecdh.computeSecret(senderKey), Buffer.from(sub.keys.auth, 'base64url'), keyInfo, 32),
+    );
     const cek = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: aes128gcm\0'), 16));
     const nonce = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: nonce\0'), 12));
     const record = body.subarray(21 + keyLength);

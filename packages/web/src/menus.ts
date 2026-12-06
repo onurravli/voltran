@@ -1,6 +1,13 @@
-import { PROJECT_COLORS, type PaneSpec, type PaneView, type Project, type Session, type Workspace } from '@voltran/shared';
+import {
+    PROJECT_COLORS,
+    type PaneSpec,
+    type PaneView,
+    type Project,
+    type Session,
+    type Workspace,
+} from '@voltran/shared';
 import { api } from './api.ts';
-import { shortPath } from './labels.ts';
+import { shortPath, titleList } from './labels.ts';
 import { revealPane } from './notify.ts';
 import { closePane, orderedSessions } from './shortcuts.ts';
 import { stepBefore } from './sidebar.ts';
@@ -60,7 +67,14 @@ function addPaneItems(sessionId: string): MenuItem[] {
             disabled: !adapter.available,
             onSelect: () => create({ adapter: adapter.id }),
         })),
-        { label: 'Changes', note: inGit ? undefined : 'not in git', disabled: !inGit, onSelect: () => create({ adapter: 'changes' }) },
+        {
+            label: 'Changes',
+            note: inGit ? undefined : 'not in git',
+            disabled: !inGit,
+            onSelect: () => create({ adapter: 'changes' }),
+        },
+        { label: 'Editor', note: 'files', onSelect: () => create({ adapter: 'editor' }) },
+        { label: 'Tasks', note: 'queue and graph', onSelect: () => create({ adapter: 'tasks' }) },
     ];
 }
 
@@ -125,7 +139,8 @@ export function removeProject(project: Project): void {
 export function deleteSession(session: Session): void {
     const { app, openDialog } = useUi.getState();
     const git = app?.git[session.cwd];
-    const stops = 'Every process in this session stops and its scrollback is deleted. Agent conversations stay in their own history.';
+    const stops =
+        'Every process in this session stops and its scrollback is deleted. Agent conversations stay in their own history.';
     const changes = git?.changed ?? 0;
     const branch = git?.branch ? `the branch ${git.branch}` : 'its branch';
     if (session.worktree && changes > 0) {
@@ -142,10 +157,113 @@ export function deleteSession(session: Session): void {
     openDialog({
         kind: 'confirm',
         title: `Delete ${session.title}?`,
-        body: session.worktree ? `${stops} Its worktree at ${shortPath(session.worktree)} is removed; ${branch} stays.` : stops,
+        body: session.worktree
+            ? `${stops} Its worktree at ${shortPath(session.worktree)} is removed; ${branch} stays.`
+            : stops,
         action: 'Delete session',
         onConfirm: () => api.deleteSession(session.id),
     });
+}
+
+function sessionCount(count: number): string {
+    return count === 1 ? '1 session' : `${count} sessions`;
+}
+
+// Each session is its own request, so one that fails is reported and the others still go.
+async function eachSession(
+    sessions: Session[],
+    act: (session: Session) => Promise<unknown>,
+    done: (count: number) => string,
+): Promise<void> {
+    const ui = useUi.getState();
+    ui.setSessionSelection(null);
+    const results = await Promise.allSettled(sessions.map(act));
+    const failed = results.filter((result) => result.status === 'rejected');
+    failed.forEach((result) => reportError(result.reason));
+    const succeeded = results.length - failed.length;
+    if (succeeded > 0 && failed.length === 0) {
+        ui.showToast(done(succeeded));
+    }
+}
+
+export function deleteSessions(sessions: Session[]): void {
+    const { app, openDialog, selectedSessionId } = useUi.getState();
+    const names = `${titleList(sessions.map((session) => ({ title: session.title, open: session.id === selectedSessionId })))}.`;
+    const dirty = new Set(
+        sessions
+            .filter((session) => session.worktree && (app?.git[session.cwd]?.changed ?? 0) > 0)
+            .map((session) => session.id),
+    );
+    const worktrees = sessions.filter((session) => session.worktree).length;
+    const remove = (choice?: 'keep' | 'remove') => () =>
+        eachSession(
+            sessions,
+            (session) => api.deleteSession(session.id, dirty.has(session.id) ? choice : undefined),
+            (count) => `Deleted ${sessionCount(count)}`,
+        );
+    const stops = `Every process in ${sessions.length === 1 ? 'it' : 'them'} stops and ${sessions.length === 1 ? 'its' : 'their'} scrollback is deleted. Agent conversations stay in their own history.`;
+    const title = `Delete ${sessionCount(sessions.length)}?`;
+    if (dirty.size > 0) {
+        openDialog({
+            kind: 'confirm',
+            title,
+            body: `${names} ${stops} ${dirty.size === 1 ? 'One of them works in a worktree' : `${dirty.size} of them work in worktrees`} with uncommitted changes. Keep ${dirty.size === 1 ? 'that worktree' : 'those worktrees'} to come back later, or delete them along with the changes. Clean worktrees are removed, and every branch stays.`,
+            action: 'Delete the changes too',
+            onConfirm: remove('remove'),
+            alternative: {
+                action: dirty.size === 1 ? 'Keep the worktree' : 'Keep the worktrees',
+                onConfirm: remove('keep'),
+            },
+        });
+        return;
+    }
+    openDialog({
+        kind: 'confirm',
+        title,
+        body: `${names} ${stops}${worktrees > 0 ? ' Their worktrees are removed; every branch stays.' : ''}`,
+        action: `Delete ${sessionCount(sessions.length)}`,
+        onConfirm: remove(),
+    });
+}
+
+export function selectionMenu(sessions: Session[]): MenuItem[] {
+    const open = sessions.filter((session) => !session.archived);
+    const archived = sessions.filter((session) => session.archived);
+    return [
+        ...(open.length > 0
+            ? [
+                  {
+                      label: `Archive ${sessionCount(open.length)}`,
+                      note: 'stops their processes',
+                      onSelect: () =>
+                          void eachSession(
+                              open,
+                              (session) => api.updateSession(session.id, { archived: true }),
+                              (count) => `Archived ${sessionCount(count)}`,
+                          ),
+                  },
+              ]
+            : []),
+        ...(archived.length > 0
+            ? [
+                  {
+                      label: `Restore ${sessionCount(archived.length)}`,
+                      onSelect: () =>
+                          void eachSession(
+                              archived,
+                              (session) => api.updateSession(session.id, { archived: false }),
+                              (count) => `Restored ${sessionCount(count)}`,
+                          ),
+                  },
+              ]
+            : []),
+        {
+            label: `Delete ${sessionCount(sessions.length)}…`,
+            danger: true,
+            onSelect: () => deleteSessions(sessions),
+        },
+        { label: 'Clear selection', separated: true, onSelect: () => useUi.getState().setSessionSelection(null) },
+    ];
 }
 
 export function projectMenu(project: Project, rename: () => void): MenuItem[] {
@@ -202,9 +320,18 @@ export function sessionMenu(
         { label: 'Copy folder path', onSelect: () => copy(session.cwd, 'folder path') },
         ...(branch ? [{ label: 'Copy branch name', onSelect: () => copy(branch, 'branch name') }] : []),
         ...(sidebar && panes.length > 0
-            ? [{ label: ui.expandedSessions[session.id] ? 'Hide panes' : 'Show panes', onSelect: () => ui.toggleSessionPanes(session.id) }]
+            ? [
+                  {
+                      label: ui.expandedSessions[session.id] ? 'Hide panes' : 'Show panes',
+                      onSelect: () => ui.toggleSessionPanes(session.id),
+                  },
+              ]
             : []),
-        { label: 'Add to workspace', items: workspaceItems({ kind: 'session', sessionId: session.id }), disabled: panes.length === 0 },
+        {
+            label: 'Add to workspace',
+            items: workspaceItems({ kind: 'session', sessionId: session.id }),
+            disabled: panes.length === 0,
+        },
         ...(finished.length > 0
             ? [
                   {
@@ -213,7 +340,9 @@ export function sessionMenu(
                   },
               ]
             : []),
-        ...(sidebar ? moveItems(siblings, session.id, (moveBefore) => api.updateSession(session.id, { moveBefore })) : []),
+        ...(sidebar
+            ? moveItems(siblings, session.id, (moveBefore) => api.updateSession(session.id, { moveBefore }))
+            : []),
         session.archived
             ? {
                   label: 'Restore session',
@@ -266,7 +395,9 @@ export function paneMenu(pane: PaneView): MenuItem[] {
     const maximized = ui.maximizedPaneId === pane.id;
     const notesOpen = Boolean(ui.notesOpen[pane.id]);
     const conversationOpen = Boolean(ui.conversationOpen[pane.id]);
-    const others = ui.app.sessions.filter((entry) => entry.projectId === session.projectId && entry.id !== session.id && !entry.archived);
+    const others = ui.app.sessions.filter(
+        (entry) => entry.projectId === session.projectId && entry.id !== session.id && !entry.archived,
+    );
     return [
         { label: 'Show', onSelect: () => revealPane(session.id, pane.id) },
         { label: maximized ? 'Restore size' : 'Maximize', onSelect: () => maximize(pane, !maximized) },
@@ -278,16 +409,56 @@ export function paneMenu(pane: PaneView): MenuItem[] {
                   },
               ]
             : []),
-        ...(pane.adapter === 'subagent' || pane.adapter === 'preview' || pane.adapter === 'changes'
+        ...(adapter?.kind === 'agent' && !session.archived
+            ? [
+                  {
+                      label: 'Queue a task…',
+                      separated: true,
+                      onSelect: () =>
+                          ui.openDialog({
+                              kind: 'task',
+                              projectId: session.projectId,
+                              sessionId: session.id,
+                              paneIds: [pane.id],
+                          }),
+                  },
+                  {
+                      label: 'Hand off to another agent…',
+                      onSelect: () =>
+                          ui.openDialog({
+                              kind: 'task',
+                              projectId: session.projectId,
+                              sessionId: session.id,
+                              handoffFrom: pane.id,
+                          }),
+                  },
+              ]
+            : []),
+        ...(pane.adapter === 'subagent' ||
+        pane.adapter === 'preview' ||
+        pane.adapter === 'changes' ||
+        pane.adapter === 'editor' ||
+        pane.adapter === 'tasks'
             ? []
-            : [{ label: notesOpen ? 'Hide notes' : 'Show notes', onSelect: () => showNotes(pane, !notesOpen) }]),
+            : [
+                  { label: notesOpen ? 'Hide notes' : 'Show notes', onSelect: () => showNotes(pane, !notesOpen) },
+                  {
+                      label: 'Show project notes',
+                      onSelect: () => {
+                          revealPane(pane.sessionId, pane.id);
+                          useUi.getState().showNotesOf(pane.id, 'project');
+                      },
+                  },
+              ]),
         {
             label: adapter?.resumable ? 'Restart and resume' : 'Restart',
             separated: true,
             disabled: session.archived,
             onSelect: () => api.restartPane(pane.id).catch(reportError),
         },
-        ...(pane.pid !== null ? [{ label: 'Stop process', onSelect: () => api.killPane(pane.id).catch(reportError) }] : []),
+        ...(pane.pid !== null
+            ? [{ label: 'Stop process', onSelect: () => api.killPane(pane.id).catch(reportError) }]
+            : []),
         {
             label: 'Move to session',
             disabled: others.length === 0,
@@ -301,14 +472,23 @@ export function paneMenu(pane: PaneView): MenuItem[] {
             })),
         },
         { label: 'Add to workspace', items: workspaceItems({ kind: 'pane', paneId: pane.id }) },
-        ...(pane.status === 'done' ? [{ label: 'Mark as seen', onSelect: () => api.seenPane(pane.id).catch(reportError) }] : []),
-        { label: pane.status === 'exited' ? 'Close pane' : 'Close pane…', danger: true, separated: true, onSelect: () => closePane(pane) },
+        ...(pane.status === 'done'
+            ? [{ label: 'Mark as seen', onSelect: () => api.seenPane(pane.id).catch(reportError) }]
+            : []),
+        {
+            label: pane.status === 'exited' ? 'Close pane' : 'Close pane…',
+            danger: true,
+            separated: true,
+            onSelect: () => closePane(pane),
+        },
     ];
 }
 
 export function workspaceMenu(workspace: Workspace, rename: () => void, where: 'sidebar' | 'header'): MenuItem[] {
     return [
-        ...(where === 'sidebar' ? [{ label: 'Open', onSelect: () => useUi.getState().selectWorkspace(workspace.id) }] : []),
+        ...(where === 'sidebar'
+            ? [{ label: 'Open', onSelect: () => useUi.getState().selectWorkspace(workspace.id) }]
+            : []),
         { label: 'Rename', onSelect: rename },
         { label: 'Delete workspace…', danger: true, separated: true, onSelect: () => deleteWorkspace(workspace) },
     ];

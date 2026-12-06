@@ -75,7 +75,9 @@ describe('PushDevices', () => {
         const devices = new PushDevices(tempDir());
         devices.add(subscription('a'), 'iPhone', 1000);
         const views = devices.views();
-        expect(views).toEqual([{ id: expect.any(String), name: 'iPhone', pairedAt: 1000, lastSentAt: null, lastError: null }]);
+        expect(views).toEqual([
+            { id: expect.any(String), name: 'iPhone', pairedAt: 1000, lastSentAt: null, lastError: null },
+        ]);
         expect(JSON.stringify(views)).not.toContain('push.apple.com');
     });
 
@@ -91,7 +93,11 @@ describe('PushDevices', () => {
 describe('pushMessage', () => {
     it('names no session, pane or command when content is minimal', () => {
         const message = pushMessage([item('a'), item('b'), item('c', 'done')], 'minimal');
-        expect(message).toEqual({ title: 'Voltran', body: '2 panes need your input · An agent finished', tag: 'attention' });
+        expect(message).toEqual({
+            title: 'Voltran',
+            body: '2 panes need your input · An agent finished',
+            tag: 'attention',
+        });
     });
 
     it('names sessions only when content is titles', () => {
@@ -101,7 +107,10 @@ describe('pushMessage', () => {
     });
 
     it('adds what the pane reported when content is full, on one clipped line', () => {
-        const message = pushMessage([item('a', 'needs-input', 'Refactor billing', `Claude:\x07 ${'x'.repeat(300)}`)], 'full');
+        const message = pushMessage(
+            [item('a', 'needs-input', 'Refactor billing', `Claude:\x07 ${'x'.repeat(300)}`)],
+            'full',
+        );
         expect(message.body.startsWith('Needs input: Refactor billing — Claude: xxx')).toBe(true);
         expect(message.body).not.toContain('\x07');
         expect(message.body.length).toBeLessThanOrEqual(140);
@@ -118,7 +127,10 @@ describe('pushMessage', () => {
 });
 
 describe('PushNotifier', () => {
-    function setup(overrides: Partial<Settings['push']> = {}, status: (paneId: string) => AttentionStatus | 'idle' = () => 'needs-input') {
+    function setup(
+        overrides: Partial<Settings['push']> = {},
+        status: (paneId: string) => AttentionStatus | 'idle' = () => 'needs-input',
+    ) {
         vi.useFakeTimers();
         const devices = new PushDevices(tempDir());
         devices.vapid();
@@ -154,7 +166,10 @@ describe('PushNotifier', () => {
         expect(sent).toHaveLength(0);
         await vi.advanceTimersByTimeAsync(1000);
         expect(sent).toEqual([
-            { endpoint: 'https://web.push.apple.com/a', payload: { title: 'Voltran', body: 'A pane needs your input', tag: 'attention' } },
+            {
+                endpoint: 'https://web.push.apple.com/a',
+                payload: { title: 'Voltran', body: 'A pane needs your input', tag: 'attention' },
+            },
         ]);
     });
 

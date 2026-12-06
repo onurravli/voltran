@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { AppState, PaneView, Session } from '@voltran/shared';
+import type { AppState, PaneView, ProjectView, Session } from '@voltran/shared';
 import { destinations, filterItems } from './palette.ts';
 
 const items = [
@@ -28,7 +28,10 @@ describe('filterItems', () => {
         expect(labels('s')[0]).toBe('Start a new session');
         expect(labels('size')).toEqual(['Font size: bigger', 'Font size: smaller']);
         expect(labels('ession')).toEqual(['Start a new session']);
-        expect(labels('pane')).toEqual(['Jump to the next pane that needs you', 'Split the focused pane to the right with a shell']);
+        expect(labels('pane')).toEqual([
+            'Jump to the next pane that needs you',
+            'Split the focused pane to the right with a shell',
+        ]);
     });
 });
 
@@ -50,14 +53,20 @@ const pane = (id: string, sessionId: string, title: string, status: PaneView['st
     ({ id, sessionId, title, status }) as PaneView;
 
 const app = {
-    projects: [{ id: 'project', name: 'checkout', path: '/tmp', color: '#7aa2f7', createdAt: 0 }],
+    projects: [{ id: 'project', name: 'checkout', path: '/tmp', color: '#7aa2f7', createdAt: 0 } as ProjectView],
     sessions: [session('one', 'Fix flaky total'), session('two', 'Old spike', true)],
-    panes: [pane('a', 'one', 'Claude', 'needs-input'), pane('b', 'one', 'tests', 'running'), pane('c', 'two', 'zsh', 'idle')],
+    panes: [
+        pane('a', 'one', 'Claude', 'needs-input'),
+        pane('b', 'one', 'tests', 'running'),
+        pane('c', 'two', 'zsh', 'idle'),
+    ],
     workspaces: [],
+    tasks: [],
     git: {},
     adapters: [],
     usage: null,
     push: { devices: [], pairing: null, canPair: false },
+    update: null,
 } as AppState;
 
 describe('destinations', () => {
@@ -78,7 +87,9 @@ describe('destinations', () => {
     it('lists workspaces first and opens them by id', () => {
         const withWorkspace = {
             ...app,
-            workspaces: [{ id: 'w', title: 'Release', layout: { type: 'pane', paneId: 'a' }, createdAt: 0, updatedAt: 0 }],
+            workspaces: [
+                { id: 'w', title: 'Release', layout: { type: 'pane', paneId: 'a' }, createdAt: 0, updatedAt: 0 },
+            ],
         } as AppState;
         const [first] = destinations(withWorkspace);
         expect([first.kind, first.label, first.workspaceId, first.sessionId, first.status]).toEqual([

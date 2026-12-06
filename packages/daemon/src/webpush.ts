@@ -1,4 +1,13 @@
-import { createCipheriv, createECDH, createPrivateKey, createPublicKey, hkdfSync, randomBytes, sign, verify } from 'node:crypto';
+import {
+    createCipheriv,
+    createECDH,
+    createPrivateKey,
+    createPublicKey,
+    hkdfSync,
+    randomBytes,
+    sign,
+    verify,
+} from 'node:crypto';
 
 export interface PushSubscription {
     endpoint: string;
@@ -39,7 +48,12 @@ export function validSubscription(raw: unknown): PushSubscription | null {
         return null;
     }
     const { endpoint, keys } = raw as { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } };
-    if (typeof endpoint !== 'string' || endpoint.length > 2048 || typeof keys?.p256dh !== 'string' || typeof keys.auth !== 'string') {
+    if (
+        typeof endpoint !== 'string' ||
+        endpoint.length > 2048 ||
+        typeof keys?.p256dh !== 'string' ||
+        typeof keys.auth !== 'string'
+    ) {
         return null;
     }
     let url: URL;
@@ -102,12 +116,20 @@ export function encryptPayload(
 export function generateVapidKeys(): VapidKeys {
     const ecdh = createECDH('prime256v1');
     ecdh.generateKeys();
-    return { publicKey: ecdh.getPublicKey().toString('base64url'), privateKey: ecdh.getPrivateKey().toString('base64url') };
+    return {
+        publicKey: ecdh.getPublicKey().toString('base64url'),
+        privateKey: ecdh.getPrivateKey().toString('base64url'),
+    };
 }
 
 function vapidJwk(vapid: VapidKeys, withPrivate: boolean): Record<string, string> {
     const key = fromBase64Url(vapid.publicKey);
-    const jwk = { kty: 'EC', crv: 'P-256', x: key.subarray(1, 33).toString('base64url'), y: key.subarray(33, 65).toString('base64url') };
+    const jwk = {
+        kty: 'EC',
+        crv: 'P-256',
+        x: key.subarray(1, 33).toString('base64url'),
+        y: key.subarray(33, 65).toString('base64url'),
+    };
     return withPrivate ? { ...jwk, d: vapid.privateKey } : jwk;
 }
 
@@ -129,7 +151,12 @@ export function verifyVapidAuthorization(value: string, vapid: VapidKeys): boole
         return false;
     }
     const key = createPublicKey({ key: vapidJwk(vapid, false), format: 'jwk' });
-    return verify('sha256', Buffer.from(`${header}.${claims}`), { key, dsaEncoding: 'ieee-p1363' }, fromBase64Url(signature));
+    return verify(
+        'sha256',
+        Buffer.from(`${header}.${claims}`),
+        { key, dsaEncoding: 'ieee-p1363' },
+        fromBase64Url(signature),
+    );
 }
 
 export const sendPush: PushSender = async (subscription, payload, vapid) => {

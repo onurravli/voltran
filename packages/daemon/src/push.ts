@@ -4,7 +4,14 @@ import { join } from 'node:path';
 import { STATUS_LABEL, type AttentionStatus, type PushDeviceView, type Settings } from '@voltran/shared';
 import { replaceFile } from './files.ts';
 import { oneLine, withoutControls } from './status.ts';
-import { generateVapidKeys, sendPush, validSubscription, type PushSender, type PushSubscription, type VapidKeys } from './webpush.ts';
+import {
+    generateVapidKeys,
+    sendPush,
+    validSubscription,
+    type PushSender,
+    type PushSubscription,
+    type VapidKeys,
+} from './webpush.ts';
 
 export interface PushDevice extends PushDeviceView {
     subscription: PushSubscription;
@@ -58,7 +65,10 @@ export class PushDevices {
                 }
                 const entry = value as Partial<PushDevice>;
                 const subscription = validSubscription(entry.subscription);
-                return subscription && typeof entry.id === 'string' && typeof entry.name === 'string' && typeof entry.pairedAt === 'number'
+                return subscription &&
+                    typeof entry.id === 'string' &&
+                    typeof entry.name === 'string' &&
+                    typeof entry.pairedAt === 'number'
                     ? [
                           {
                               id: entry.id,
@@ -116,8 +126,18 @@ export class PushDevices {
     }
 
     add(subscription: PushSubscription, name: string, now = Date.now()): PushDevice {
-        const device: PushDevice = { id: randomUUID(), name, pairedAt: now, lastSentAt: null, lastError: null, subscription };
-        this.devices = [...this.devices.filter((existing) => existing.subscription.endpoint !== subscription.endpoint), device];
+        const device: PushDevice = {
+            id: randomUUID(),
+            name,
+            pairedAt: now,
+            lastSentAt: null,
+            lastError: null,
+            subscription,
+        };
+        this.devices = [
+            ...this.devices.filter((existing) => existing.subscription.endpoint !== subscription.endpoint),
+            device,
+        ];
         this.save();
         return device;
     }
@@ -141,14 +161,17 @@ export class PushDevices {
     }
 }
 
-const counted = (count: number, one: string, many: string): string => (count === 1 ? one : many.replace('#', String(count)));
+const counted = (count: number, one: string, many: string): string =>
+    count === 1 ? one : many.replace('#', String(count));
 
 // What leaves the computer depends on push.content: "minimal" names no session, pane or command.
 export function pushMessage(items: PushAttention[], content: PushSettings['content']): PushMessage {
     if (content === 'minimal') {
         const count = (status: AttentionStatus): number => items.filter((item) => item.status === status).length;
         const parts = [
-            count('needs-input') ? counted(count('needs-input'), 'A pane needs your input', '# panes need your input') : '',
+            count('needs-input')
+                ? counted(count('needs-input'), 'A pane needs your input', '# panes need your input')
+                : '',
             count('done') ? counted(count('done'), 'An agent finished', '# agents finished') : '',
             count('exited') ? counted(count('exited'), 'A pane exited', '# panes exited') : '',
         ].filter(Boolean);
@@ -217,7 +240,9 @@ export class PushNotifier {
         this.timerAt = at;
         this.timer = setTimeout(() => {
             this.timer = null;
-            this.flush().catch((error: unknown) => console.error('[voltran] could not send a push notification:', error));
+            this.flush().catch((error: unknown) =>
+                console.error('[voltran] could not send a push notification:', error),
+            );
         }, at - this.now());
     }
 
@@ -247,7 +272,9 @@ export class PushNotifier {
     }
 
     test(deviceId?: string, body = 'This is how Voltran tells you an agent needs you.'): Promise<void> {
-        const devices = this.options.devices.list().filter((device) => deviceId === undefined || device.id === deviceId);
+        const devices = this.options.devices
+            .list()
+            .filter((device) => deviceId === undefined || device.id === deviceId);
         return this.deliver(devices, { title: 'Voltran', body, tag: 'test' });
     }
 

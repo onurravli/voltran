@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent } from 'react';
+import {
+    useEffect,
+    useRef,
+    useState,
+    type DragEvent,
+    type KeyboardEvent,
+    type MouseEvent,
+    type PointerEvent,
+} from 'react';
 import type { PaneView, Project, Session, SubagentView, Workspace } from '@voltran/shared';
 import { aggregateStatus, needsAttention, paneIds } from '@voltran/shared';
 import { api } from '../api.ts';
@@ -12,11 +20,21 @@ import {
     draggedSidebarWidth,
     dropBefore,
     dropSide,
+    extendSelection,
+    selectionMode,
     type DropSide,
 } from '../sidebar.ts';
 import { gitLabels } from '../labels.ts';
-import { paneMenu, projectMenu, sessionMenu, sidebarMenu, workspaceMenu } from '../menus.ts';
-import { keys, orderedSessions, reportProblem, togglePalette } from '../shortcuts.ts';
+import {
+    deleteSessions,
+    paneMenu,
+    projectMenu,
+    selectionMenu,
+    sessionMenu,
+    sidebarMenu,
+    workspaceMenu,
+} from '../menus.ts';
+import { IS_MAC, keys, orderedSessions, reportProblem, togglePalette } from '../shortcuts.ts';
 import { attentionPanes, panesOf, reportError, useUi } from '../store.ts';
 import { isReset, resetCountdown, usageLevel, usageRows } from '../usage.ts';
 import { createWorkspace, draggedItem, dropIntoWorkspace, endDrag } from '../workspace-actions.ts';
@@ -26,6 +44,7 @@ import {
     BellIcon,
     BranchIcon,
     ChevronIcon,
+    CloseIcon,
     FeedbackIcon,
     FolderIcon,
     KeyboardIcon,
@@ -134,19 +153,60 @@ function PaneList({ session, panes }: { session: Session; panes: PaneView[] }) {
     );
 }
 
+const PICK_CLICK = IS_MAC ? '⌘-click' : 'Ctrl-click';
+
+function pickedSessions(): Session[] {
+    const { app, sessionSelection } = useUi.getState();
+    const ids = new Set(sessionSelection?.ids ?? []);
+    return app?.sessions.filter((session) => ids.has(session.id)) ?? [];
+}
+
+// A right-click on one of several picked sessions acts on all of them.
+function pickedWith(session: Session): Session[] | null {
+    const picked = pickedSessions();
+    return picked.length > 1 && picked.some((entry) => entry.id === session.id) ? picked : null;
+}
+
+function pickSession(session: Session, event: MouseEvent): boolean {
+    const mode = selectionMode(event, IS_MAC);
+    const ui = useUi.getState();
+    if (!mode) {
+        ui.setSessionSelection(null);
+        return false;
+    }
+    const rows = orderedSessions(ui.app, ui.showArchived)
+        .filter((entry) => entry.projectId === session.projectId)
+        .map((entry) => entry.id);
+    ui.setSessionSelection(
+        extendSelection(ui.sessionSelection, session.projectId, rows, session.id, mode, ui.selectedSessionId),
+    );
+    return true;
+}
+
 function SessionRow({ session, panes }: { session: Session; panes: PaneView[] }) {
     const selected = useUi((state) => state.selectedSessionId === session.id);
+    const picked = useUi((state) => Boolean(state.sessionSelection?.ids.includes(session.id)));
     const selectSession = useUi((state) => state.selectSession);
     const expanded = useUi((state) => Boolean(state.expandedSessions[session.id]));
     const toggleSessionPanes = useUi((state) => state.toggleSessionPanes);
     const accepts = useUi((state) => {
-        const moving = state.draggingPaneId ? state.app?.panes.find((pane) => pane.id === state.draggingPaneId) : undefined;
+        const moving = state.draggingPaneId
+            ? state.app?.panes.find((pane) => pane.id === state.draggingPaneId)
+            : undefined;
         const from = moving ? state.app?.sessions.find((entry) => entry.id === moving.sessionId) : undefined;
-        return Boolean(moving && from && moving.sessionId !== session.id && !session.archived && from.projectId === session.projectId);
+        return Boolean(
+            moving &&
+                from &&
+                moving.sessionId !== session.id &&
+                !session.archived &&
+                from.projectId === session.projectId,
+        );
     });
     const reorders = useUi((state) => {
         const moving =
-            state.reordering?.kind === 'session' ? state.app?.sessions.find((entry) => entry.id === state.reordering?.id) : undefined;
+            state.reordering?.kind === 'session'
+                ? state.app?.sessions.find((entry) => entry.id === state.reordering?.id)
+                : undefined;
         return Boolean(moving && moving.id !== session.id && moving.projectId === session.projectId);
     });
     const worktreeBranch = useUi((state) => (session.worktree ? (state.app?.git[session.cwd]?.branch ?? null) : null));
@@ -187,20 +247,44 @@ function SessionRow({ session, panes }: { session: Session; panes: PaneView[] })
         <li className="session-item">
             <ContextMenuArea
                 label={session.title}
-                items={() =>
-                    sessionMenu(
-                        session,
-                        { rename: () => setRenaming(true), editLink: () => useUi.getState().editSessionLink(session.id) },
-                        'sidebar',
-                    )
-                }
+                items={() => {
+                    const group = pickedWith(session);
+                    return group
+                        ? selectionMenu(group)
+                        : sessionMenu(
+                              session,
+                              {
+                                  rename: () => setRenaming(true),
+                                  editLink: () => useUi.getState().editSessionLink(session.id),
+                              },
+                              'sidebar',
+                          );
+                }}
             >
                 <button
                     type="button"
-                    className={`session-row${selected ? ' is-selected' : ''}${session.archived ? ' is-archived' : ''}${accepts ? ' is-drop-candidate' : ''}${accepts && over ? ' is-drop-target' : ''}${reorders && side ? ` is-drop-${side}` : ''}`}
-                    onClick={() => selectSession(session.id)}
-                    onDoubleClick={() => setRenaming(true)}
-                    title="Double-click to rename. Drag to reorder, or onto a workspace to show its panes there"
+                    className={`session-row${selected ? ' is-selected' : ''}${picked ? ' is-picked' : ''}${session.archived ? ' is-archived' : ''}${accepts ? ' is-drop-candidate' : ''}${accepts && over ? ' is-drop-target' : ''}${reorders && side ? ` is-drop-${side}` : ''}`}
+                    onClick={(event) => {
+                        if (!pickSession(session, event)) {
+                            selectSession(session.id);
+                        }
+                    }}
+                    onDoubleClick={(event) => {
+                        if (!selectionMode(event, IS_MAC)) {
+                            setRenaming(true);
+                        }
+                    }}
+                    onKeyDown={(event) => {
+                        const group = pickedWith(session);
+                        if (event.key === 'Escape' && useUi.getState().sessionSelection) {
+                            event.preventDefault();
+                            useUi.getState().setSessionSelection(null);
+                        } else if (group && (event.key === 'Delete' || event.key === 'Backspace')) {
+                            event.preventDefault();
+                            deleteSessions(group);
+                        }
+                    }}
+                    title={`Double-click to rename. Drag to reorder, or onto a workspace to show its panes there. ${PICK_CLICK} or Shift-click to select several`}
                     draggable
                     onDragStart={(event) => {
                         event.dataTransfer.setData(SESSION_DRAG_TYPE, session.id);
@@ -237,9 +321,9 @@ function SessionRow({ session, panes }: { session: Session; panes: PaneView[] })
                             const siblings = orderedSessions(app, showArchived)
                                 .filter((entry) => entry.projectId === session.projectId)
                                 .map((entry) => entry.id);
-                            api.updateSession(reordering.id, { moveBefore: dropBefore(siblings, session.id, sideOf(event)) }).catch(
-                                reportError,
-                            );
+                            api.updateSession(reordering.id, {
+                                moveBefore: dropBefore(siblings, session.id, sideOf(event)),
+                            }).catch(reportError);
                             return;
                         }
                         if (!accepts || !moving) {
@@ -255,7 +339,9 @@ function SessionRow({ session, panes }: { session: Session; panes: PaneView[] })
                 >
                     <StatusLamp status={status} failed={failed} />
                     <span className="session-row__text">
-                        <span className={`session-row__title${session.titleSource === 'pending' ? ' title--pending' : ''}`}>
+                        <span
+                            className={`session-row__title${session.titleSource === 'pending' ? ' title--pending' : ''}`}
+                        >
                             {session.title}
                         </span>
                         {showDetail ? (
@@ -321,7 +407,10 @@ function WorkspaceRow({ workspace }: { workspace: Workspace }) {
 
     return (
         <li>
-            <ContextMenuArea label={workspace.title} items={() => workspaceMenu(workspace, () => setRenaming(true), 'sidebar')}>
+            <ContextMenuArea
+                label={workspace.title}
+                items={() => workspaceMenu(workspace, () => setRenaming(true), 'sidebar')}
+            >
                 <button
                     type="button"
                     className={`session-row${selected ? ' is-selected' : ''}${accepts ? ' is-drop-candidate' : ''}${accepts && over ? ' is-drop-target' : ''}`}
@@ -398,7 +487,9 @@ function ProjectGroup({ project, sessions }: { project: Project; sessions: Sessi
     const reorders = useUi((state) => state.reordering?.kind === 'project' && state.reordering.id !== project.id);
     const [side, setSide] = useState<DropSide | null>(null);
     const [renaming, setRenaming] = useState(false);
-    const waiting = sessions.filter((session) => panesOf(app, session.id).some((pane) => needsAttention(pane.status))).length;
+    const waiting = sessions.filter((session) =>
+        panesOf(app, session.id).some((pane) => needsAttention(pane.status)),
+    ).length;
 
     useEffect(() => {
         if (!reorders) {
@@ -429,7 +520,9 @@ function ProjectGroup({ project, sessions }: { project: Project; sessions: Sessi
                 event.preventDefault();
                 endDrag();
                 const ids = (current?.projects ?? []).map((entry) => entry.id);
-                api.updateProject(reordering.id, { moveBefore: dropBefore(ids, project.id, sideOf(event)) }).catch(reportError);
+                api.updateProject(reordering.id, { moveBefore: dropBefore(ids, project.id, sideOf(event)) }).catch(
+                    reportError,
+                );
             }}
         >
             <ContextMenuArea label={project.name} items={menu}>
@@ -491,7 +584,11 @@ function ProjectGroup({ project, sessions }: { project: Project; sessions: Sessi
                 </div>
             </ContextMenuArea>
             {collapsed ? null : sessions.length === 0 ? (
-                <button type="button" className="project__empty" onClick={() => openDialog({ kind: 'session', projectId: project.id })}>
+                <button
+                    type="button"
+                    className="project__empty"
+                    onClick={() => openDialog({ kind: 'session', projectId: project.id })}
+                >
                     <PlusIcon size={12} /> New session
                 </button>
             ) : (
@@ -568,7 +665,11 @@ function UsageMeters() {
                         ? ''
                         : `, resets ${new Date(window.resetsAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`;
                 return (
-                    <div key={label} className="usage__row" title={reset ? `${name} has reset` : `${name}: ${percent}% used${resetsAt}`}>
+                    <div
+                        key={label}
+                        className="usage__row"
+                        title={reset ? `${name} has reset` : `${name}: ${percent}% used${resetsAt}`}
+                    >
                         <span className="usage__label">{label}</span>
                         <span
                             className={`usage__bar usage__bar--${usageLevel(percent)}`}
@@ -592,6 +693,65 @@ function UsageMeters() {
     );
 }
 
+const UPDATE_DISMISSED_KEY = 'voltran.update.dismissed';
+const CHANGELOG = 'https://github.com/onurravli/voltran/blob/main/CHANGELOG.md';
+
+function readDismissed(): string | null {
+    try {
+        return localStorage.getItem(UPDATE_DISMISSED_KEY);
+    } catch {
+        return null;
+    }
+}
+
+// A newer release, said once in the footer: the window installs nothing, since a restart ends the
+// agents, and a version the user dismissed stays dismissed until the next one.
+function UpdateLine() {
+    const update = useUi((state) => state.app?.update ?? null);
+    const showToast = useUi((state) => state.showToast);
+    const [dismissed, setDismissed] = useState(readDismissed);
+
+    if (!update || dismissed === update.latest) {
+        return null;
+    }
+    const dismiss = (): void => {
+        try {
+            localStorage.setItem(UPDATE_DISMISSED_KEY, update.latest);
+        } catch {
+            // It shows again in the next window.
+        }
+        setDismissed(update.latest);
+    };
+    const copy = (): void => {
+        navigator.clipboard
+            .writeText(update.command)
+            .then(() => showToast(`Copied \`${update.command}\`; run \`voltran restart\` after it`))
+            .catch(reportError);
+    };
+    return (
+        <div className="update-line" role="status">
+            <span className="update-line__text" title={`You run ${update.current}`}>
+                Voltran {update.latest} is available
+            </span>
+            <a className="update-line__link" href={CHANGELOG} target="_blank" rel="noreferrer noopener">
+                Changelog
+            </a>
+            <button type="button" className="update-line__command" title="Copy the install command" onClick={copy}>
+                {update.command}
+            </button>
+            <button
+                type="button"
+                className="icon-button update-line__dismiss"
+                aria-label={`Dismiss ${update.latest}`}
+                title="Dismiss until the next version"
+                onClick={dismiss}
+            >
+                <CloseIcon size={12} />
+            </button>
+        </div>
+    );
+}
+
 function Footer() {
     const connection = useUi((state) => state.connection);
     const showArchived = useUi((state) => state.showArchived);
@@ -604,7 +764,10 @@ function Footer() {
     return (
         <footer className="sidebar__footer">
             <UsageMeters />
-            {connection === 'offline' ? <span className="connection connection--offline">Reconnecting to the daemon…</span> : null}
+            <UpdateLine />
+            {connection === 'offline' ? (
+                <span className="connection connection--offline">Reconnecting to the daemon…</span>
+            ) : null}
             <div className="sidebar__footer-row">
                 {quiet && connection !== 'offline' ? <span className="sidebar__quiet">Nothing needs you</span> : null}
                 {permission === 'default' ? (
@@ -618,7 +781,7 @@ function Footer() {
                 ) : null}
                 {archivedCount > 0 ? (
                     <button type="button" className="text-button" onClick={() => setShowArchived(!showArchived)}>
-                        {showArchived ? 'Hide archived' : `Archived (${archivedCount})`}
+                        {showArchived ? 'Hide archived' : `🗃️ (${archivedCount})`}
                     </button>
                 ) : null}
                 <button
@@ -671,7 +834,8 @@ function SidebarResizer() {
         setDragging(false);
     };
     const step = (event: KeyboardEvent<HTMLDivElement>): void => {
-        const delta = event.key === 'ArrowLeft' ? -SIDEBAR_WIDTH_STEP : event.key === 'ArrowRight' ? SIDEBAR_WIDTH_STEP : 0;
+        const delta =
+            event.key === 'ArrowLeft' ? -SIDEBAR_WIDTH_STEP : event.key === 'ArrowRight' ? SIDEBAR_WIDTH_STEP : 0;
         if (delta !== 0) {
             event.preventDefault();
             setSidebarWidth(width + delta * outward);
@@ -735,7 +899,12 @@ export function Sidebar() {
     return (
         <aside className="sidebar">
             <header className="sidebar__header">
-                <button type="button" className="wordmark" title="About Voltran" onClick={() => openDialog({ kind: 'about' })}>
+                <button
+                    type="button"
+                    className="wordmark"
+                    title="About Voltran"
+                    onClick={() => openDialog({ kind: 'about' })}
+                >
                     <VoltranMark size={18} form />
                     <span>Voltran</span>
                 </button>
@@ -749,10 +918,14 @@ export function Sidebar() {
                     <PlusIcon size={15} />
                 </button>
             </header>
-            <button type="button" className="sidebar__search" onClick={togglePalette} title="Jump to a session or run a command">
+            <button
+                type="button"
+                className="sidebar__search"
+                onClick={togglePalette}
+                title="Jump to a session or run a command"
+            >
                 <SearchIcon size={13} />
                 <span>Search or run…</span>
-                <Hotkey keys={keys('⌘K')} />
             </button>
 
             <ContextMenuArea
@@ -771,7 +944,9 @@ export function Sidebar() {
                         key={project.id}
                         project={project}
                         sessions={
-                            app?.sessions.filter((session) => session.projectId === project.id && (showArchived || !session.archived)) ?? []
+                            app?.sessions.filter(
+                                (session) => session.projectId === project.id && (showArchived || !session.archived),
+                            ) ?? []
                         }
                     />
                 ))}

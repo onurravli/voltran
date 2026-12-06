@@ -19,24 +19,33 @@ import {
     type CreateProjectBody,
     type CreateSessionBody,
     type CreateWorkspaceBody,
+    type EditorFile,
+    type FileActionResult,
     type FileContents,
+    type FileTree,
     type Layout,
     type MovePaneBody,
     type NotesLockBody,
     type NotesMeta,
+    type NotesScope,
     type Pane,
     type PaneNotes,
     type PaneSpec,
     type Project,
+    type ProjectView,
     type SaveNotesBody,
     type ServerEvent,
     type Session,
+    type ProjectFileList,
+    type SearchResult,
+    type SavedFile,
     type SessionChanges,
     type SlashCommand,
     type UpdatePaneBody,
     type UpdateProjectBody,
     type UpdateSessionBody,
     type UpdateWorkspaceBody,
+    type UpdateNotice,
     type Usage,
     type Workspace,
     type ProjectGit,
@@ -44,10 +53,19 @@ import {
     type PushState,
     type Settings,
     type WorktreeChoice,
+    type AdapterId,
+    type CreateTaskBody,
+    type Task,
+    type UpdateTaskBody,
+    DELEGATE_ADAPTERS,
+    MAX_BROADCAST,
+    MAX_TASK_PROMPT,
+    taskTitle,
 } from '@voltran/shared';
 import {
     adapterFor,
     claudeArgsProblem,
+    codexArgsProblem,
     claudeConfigDir,
     isAdapterId,
     isClaudeHookEvent,
@@ -59,16 +77,18 @@ import {
 } from './adapters.ts';
 import { ChangesError, SessionChangesReader } from './changes.ts';
 import { readClaudeConversation } from './conversation.ts';
+import { FilesError, ProjectFiles, systemTrash, type Trash } from './files.ts';
 import { GitWatcher, commandRunner, type GitRunner } from './git.ts';
 import { PENDING_TITLE, SessionNamer } from './naming.ts';
 import { AttachmentRefused, AttachmentStore } from './attachments.ts';
 import { claudeCommands } from './commands.ts';
-import { NotesRefused, NotesStore } from './notes.ts';
+import { NOTES_GUIDE, NotesRefused, NotesStore, PROJECT_NOTES_GUIDE } from './notes.ts';
 import { Pairing, type PairingOptions } from './pairing.ts';
 import { PaneManager } from './panes.ts';
 import { PushDevices, PushNotifier, type PushNotifierOptions } from './push.ts';
 import { mergeUsage } from './statusline.ts';
 import type { Store } from './store.ts';
+import { TaskBoard, TaskRefused } from './tasks.ts';
 import { WorktreeError, Worktrees, worktreeRunner, type WorktreeRunner } from './worktrees.ts';
 
 export class HttpError extends Error {
@@ -85,6 +105,7 @@ export interface HubOptions {
     adapters: AdapterInfo[];
     scrollbackDir: string;
     notesDir: string;
+    projectNotesDir: string;
     attachmentsDir: string;
     hooksDir: string;
     url: string;
@@ -92,6 +113,7 @@ export interface HubOptions {
     path: string;
     baseEnv: NodeJS.ProcessEnv;
     gitRunner?: GitRunner;
+    trash?: Trash;
     pullRequests?: () => boolean;
     worktreesDir: string;
     worktreeRunner?: WorktreeRunner;
@@ -110,6 +132,8 @@ const TITLE_RETRY_MS = 4000;
 const MAX_TITLE = 200;
 const MAX_COMMAND = 4000;
 const NOTES_HOLDER = /^[A-Za-z0-9-]{8,64}$/;
+const PANE_NOTES_CHANGED = '.changed';
+const PROJECT_NOTES_CHANGED = '.project.changed';
 
 const requireString = (value: unknown, field: string, max: number): string => {
     if (typeof value !== 'string' || !value.trim()) {
@@ -158,11 +182,31 @@ const moveTarget = (value: unknown, siblings: string[], sibling: string): string
     return value;
 };
 
+const idList = (value: unknown, field: string): string[] => {
+    if (value === undefined || value === null) {
+        return [];
+    }
+    if (!Array.isArray(value) || value.some((id) => typeof id !== 'string') || value.length > 64) {
+        throw new HttpError(400, `${field} must be a list of ids`);
+    }
+    return value as string[];
+};
+
+const hookIds = (value: string | undefined): string[] =>
+    value && value.trim() !== 'none'
+        ? value
+              .split(',')
+              .map((id) => id.trim())
+              .filter(Boolean)
+        : [];
+
+const hookParent = (value: string): string | null => (value.trim() === 'none' ? null : value.trim());
+
 function refusedAsHttp<T>(action: () => T): T {
     try {
         return action();
     } catch (error) {
-        if (error instanceof NotesRefused) {
+        if (error instanceof NotesRefused || error instanceof TaskRefused) {
             throw new HttpError(error.status, error.message);
         }
         throw error;
@@ -173,13 +217,16 @@ export class Hub {
     readonly panes: PaneManager;
     private readonly git: GitWatcher;
     private readonly changes: SessionChangesReader;
+    private readonly files: ProjectFiles;
     private readonly notes: NotesStore;
+    private readonly projectNotes: NotesStore;
     private readonly attachments: AttachmentStore;
     private readonly claudeConfig: string | null;
     private readonly worktrees: Worktrees;
     private readonly pushDevices: PushDevices;
     private readonly push: PushNotifier;
     private readonly pairing: Pairing;
+    private readonly tasks: TaskBoard;
     private readonly store: Store;
     private readonly adapters: AdapterInfo[];
     private listeners = new Set<Listener>();
@@ -188,6 +235,7 @@ export class Hub {
     private readonly namer = new SessionNamer();
     private readonly namingTimers = new Set<ReturnType<typeof setTimeout>>();
     private usage: Usage | null = null;
+    private update: UpdateNotice | null = null;
 
     constructor(options: HubOptions) {
         this.store = options.store;
@@ -221,7 +269,34 @@ export class Hub {
         });
         this.notes = new NotesStore({
             dir: options.notesDir,
-            onChange: (change) => this.emit({ type: 'notes', ...change }),
+            guide: NOTES_GUIDE,
+            onChange: (change) => {
+                if (change.by === 'user') {
+                    this.notes.markChanged(change.id, PANE_NOTES_CHANGED);
+                }
+                this.emit({ type: 'notes', scope: 'pane', ...change });
+            },
+            onMeta: () => this.scheduleBroadcast(),
+        });
+        this.projectNotes = new NotesStore({
+            dir: options.projectNotesDir,
+            guide: PROJECT_NOTES_GUIDE,
+            onChange: (change) => {
+                const editor = change.by === 'agent' ? change.holder : null;
+                for (const session of this.store.sessionsOfProject(change.id)) {
+                    for (const pane of this.store.panesOfSession(session.id)) {
+                        if (pane.id !== editor && pane.adapter !== 'subagent') {
+                            this.notes.markChanged(pane.id, PROJECT_NOTES_CHANGED);
+                        }
+                    }
+                }
+                this.emit({
+                    type: 'notes',
+                    scope: 'project',
+                    ...change,
+                    holder: change.by === 'user' ? change.holder : null,
+                });
+            },
             onMeta: () => this.scheduleBroadcast(),
         });
         this.panes = new PaneManager({
@@ -236,15 +311,45 @@ export class Hub {
             onAttention: (pane, status, body) => this.attention(pane, status, body),
             onExit: (pane, exitCode) => this.exited(pane, exitCode),
             onUserInput: () => this.push.userInput(),
-            notes: { guide: this.notes.guide, file: (pane) => (pane.adapter === 'subagent' ? null : this.notes.file(pane.id)) },
+            onStatus: (pane, previous, change) =>
+                this.tasks?.statusChanged(pane.id, previous, change.status, change.detail),
+            notes: {
+                guide: this.notes.guide,
+                file: (pane) => (pane.adapter === 'subagent' ? null : this.notes.file(pane.id)),
+                projectGuide: this.projectNotes.guide,
+                projectFile: (pane) => {
+                    const projectId = this.store.getSession(pane.sessionId)?.projectId;
+                    return pane.adapter === 'subagent' || !projectId ? null : this.projectNotes.file(projectId);
+                },
+            },
         });
         for (const pane of this.store.listPanes()) {
             this.panes.load(pane);
         }
+        this.tasks = new TaskBoard({
+            store: this.store,
+            onChange: () => this.scheduleBroadcast(),
+            handoff: (paneId) => this.handoffContext(paneId),
+            runner: {
+                status: (id) => this.panes.status(id),
+                running: (id) => this.panes.running(id),
+                wake: (id) => {
+                    const session = this.store.getSession(this.store.getPane(id)?.sessionId ?? '');
+                    if (session && !session.archived) {
+                        this.panes.wake(id);
+                    }
+                },
+                submit: (id, text) => this.panes.submit(id, text),
+                enter: (id) => this.panes.input(id, '\r'),
+                quietFor: (id) => this.panes.quietFor(id),
+            },
+        });
         this.notes.load(this.store.listPanes().map((pane) => pane.id));
+        this.projectNotes.load(this.store.listProjects().map((project) => project.id));
         this.attachments = new AttachmentStore(options.attachmentsDir);
         this.attachments.load(this.store.listPanes().map((pane) => pane.id));
         this.notes.watch();
+        this.projectNotes.watch();
         this.pruneWorkspaces();
         const gitRunner = options.gitRunner ?? commandRunner({ ...options.baseEnv, PATH: options.path });
         this.git = new GitWatcher({
@@ -261,28 +366,40 @@ export class Hub {
             run: gitRunner,
         });
         this.changes = new SessionChangesReader(gitRunner);
+        this.files = new ProjectFiles({ run: gitRunner, trash: options.trash ?? systemTrash(options.baseEnv) });
     }
 
     state(): AppState {
         return {
-            projects: this.store.listProjects(),
+            projects: this.store
+                .listProjects()
+                .map((project): ProjectView => ({ ...project, notes: this.projectNotes.meta(project.id) })),
             sessions: this.store.listSessions(),
             panes: this.panes.views().map((view) => ({ ...view, notes: this.notes.meta(view.id) })),
             workspaces: this.store.listWorkspaces(),
+            tasks: this.tasks.list(),
             git: this.git.snapshot(),
             adapters: this.adapters,
             usage: this.usage,
             push: this.pushState(),
+            update: this.update,
         };
     }
 
     private pushState(): PushState {
-        return { devices: this.pushDevices.views(), pairing: this.pairing.view(), canPair: process.platform === 'darwin' };
+        return {
+            devices: this.pushDevices.views(),
+            pairing: this.pairing.view(),
+            canPair: process.platform === 'darwin',
+        };
     }
 
     async startPairing(): Promise<PushPairingView> {
         if (process.platform !== 'darwin') {
-            throw new HttpError(501, 'Pairing a phone needs macOS for now: the pairing profile goes to the phone by AirDrop.');
+            throw new HttpError(
+                501,
+                'Pairing a phone needs macOS for now: the pairing profile goes to the phone by AirDrop.',
+            );
         }
         try {
             return await this.pairing.start();
@@ -307,10 +424,20 @@ export class Hub {
             throw new HttpError(404, 'no such phone');
         }
         if (this.pushDevices.list().length === 0) {
-            throw new HttpError(409, 'No phone is paired. Pair one from the command palette: "Pair a phone for notifications".');
+            throw new HttpError(
+                409,
+                'No phone is paired. Pair one from the command palette: "Pair a phone for notifications".',
+            );
         }
         await this.push.test(id);
         return this.pushState();
+    }
+
+    setUpdate(update: UpdateNotice | null): void {
+        if (update?.latest !== this.update?.latest) {
+            this.update = update;
+            this.scheduleBroadcast();
+        }
     }
 
     openWindows(): number {
@@ -336,8 +463,10 @@ export class Hub {
         this.notes.close();
         this.push.close();
         this.pairing.stop();
+        this.projectNotes.close();
         this.namingTimers.forEach(clearTimeout);
         this.namingTimers.clear();
+        this.tasks.close();
         if (this.broadcastTimer) {
             clearTimeout(this.broadcastTimer);
             this.broadcastTimer = null;
@@ -421,6 +550,7 @@ export class Hub {
             this.removeSessionPanes(session.id);
         }
         this.store.deleteProject(id);
+        this.projectNotes.remove(id);
         this.pruneWorkspaces();
         this.scheduleBroadcast();
         for (const session of sessions) {
@@ -437,9 +567,13 @@ export class Hub {
             throw new HttpError(400, 'a session starts with at most 8 panes');
         }
         specs.forEach((spec) => this.validatePaneSpec(spec));
-        const title = typeof body.title === 'string' && body.title.trim() ? requireString(body.title, 'title', MAX_TITLE) : null;
+        const title =
+            typeof body.title === 'string' && body.title.trim() ? requireString(body.title, 'title', MAX_TITLE) : null;
         if (title === null && !specs.some((spec) => adapterFor(spec.adapter).reportsHooks)) {
-            throw new HttpError(400, 'a session needs a title unless it starts with Claude Code, Codex or OpenCode, which name it');
+            throw new HttpError(
+                400,
+                'a session needs a title unless it starts with Claude Code, Codex or OpenCode, which name it',
+            );
         }
         const link = optionalLink(body.link);
         const worktree = body.worktree === undefined ? null : await this.createWorktree(project, body.worktree);
@@ -531,10 +665,16 @@ export class Hub {
         let removeWorktree = session.worktree !== null && choice !== 'keep';
         if (session.worktree && choice === null) {
             const changes = await this.worktrees.changes(session.worktree).catch((error: unknown) => {
-                throw new HttpError(409, `${error instanceof Error ? error.message : String(error)}; choose whether to keep the worktree`);
+                throw new HttpError(
+                    409,
+                    `${error instanceof Error ? error.message : String(error)}; choose whether to keep the worktree`,
+                );
             });
             if (changes > 0) {
-                throw new HttpError(409, `its worktree has ${changes} uncommitted ${changes === 1 ? 'change' : 'changes'}`);
+                throw new HttpError(
+                    409,
+                    `its worktree has ${changes} uncommitted ${changes === 1 ? 'change' : 'changes'}`,
+                );
             }
             removeWorktree = true;
         }
@@ -559,15 +699,22 @@ export class Hub {
     createPane(sessionId: string, body: CreatePaneBody, options: { closeOnCleanExit?: boolean } = {}): Pane {
         const session = this.mustGetSession(sessionId);
         this.validatePaneSpec(body);
-        const workspace = body.workspaceId === undefined ? null : this.mustGetWorkspace(requireString(body.workspaceId, 'workspaceId', 64));
+        const workspace =
+            body.workspaceId === undefined
+                ? null
+                : this.mustGetWorkspace(requireString(body.workspaceId, 'workspaceId', 64));
         if (workspace && paneIds(workspace.layout).length >= MAX_WORKSPACE_PANES) {
             throw new HttpError(409, `a workspace holds at most ${MAX_WORKSPACE_PANES} panes`);
         }
         const direction = body.direction === 'vertical' ? 'vertical' : 'horizontal';
         const pane = this.insertPaneRecord(session, body);
-        this.store.updateSession(session.id, { layout: insertPane(session.layout, pane.id, body.splitFrom, direction) });
+        this.store.updateSession(session.id, {
+            layout: insertPane(session.layout, pane.id, body.splitFrom, direction),
+        });
         if (workspace) {
-            this.store.updateWorkspace(workspace.id, { layout: insertPane(workspace.layout, pane.id, body.splitFrom, direction) });
+            this.store.updateWorkspace(workspace.id, {
+                layout: insertPane(workspace.layout, pane.id, body.splitFrom, direction),
+            });
         }
         if (options.closeOnCleanExit) {
             this.closeOnCleanExit.add(pane.id);
@@ -619,6 +766,7 @@ export class Hub {
         const pane = this.mustGetPane(id);
         const session = this.store.getSession(pane.sessionId);
         this.closeOnCleanExit.delete(id);
+        this.tasks.paneRemoved(id);
         this.panes.remove(id);
         this.notes.remove(id);
         this.attachments.remove(id);
@@ -712,10 +860,18 @@ export class Hub {
         if (event === STATUS_LINE_EVENT && payload && typeof payload === 'object') {
             return this.statusLine(paneId, secret, payload as Record<string, unknown>);
         }
-        if (!(isClaudeHookEvent(event) || isOpencodeEvent(event) || isCodexHookEvent(event)) || !payload || typeof payload !== 'object') {
+        if (
+            !(isClaudeHookEvent(event) || isOpencodeEvent(event) || isCodexHookEvent(event)) ||
+            !payload ||
+            typeof payload !== 'object'
+        ) {
             return false;
         }
         const handled = this.panes.hook(paneId, secret, event, payload as Record<string, unknown>);
+        if (handled && (event === 'Stop' || event === 'TurnEnd')) {
+            const body = payload as Record<string, unknown>;
+            this.tasks.reply(paneId, event === 'Stop' ? body.last_assistant_message : body.message);
+        }
         if (handled) {
             this.trackNotesEdit(paneId, event, payload as Record<string, unknown>);
             this.nameSession(paneId, event, payload as Record<string, unknown>, true);
@@ -731,8 +887,327 @@ export class Hub {
 
     // The notes hook asks the daemon for the notes instead of reading the file itself: the folder is
     // the agent's, and a shell cannot open a file without following a link planted there.
-    hookNotes(paneId: string, secret: string): string | null {
-        return this.panes.isClaudeReport(paneId, secret) ? this.notes.current(paneId) : null;
+    hookNotes(paneId: string, secret: string, scope: NotesScope): string | null {
+        if (!this.panes.isClaudeReport(paneId, secret)) {
+            return null;
+        }
+        if (scope === 'pane') {
+            return this.notes.current(paneId);
+        }
+        const projectId = this.store.getSession(this.store.getPane(paneId)?.sessionId ?? '')?.projectId;
+        return projectId ? this.projectNotes.current(projectId) : '';
+    }
+
+    createTasks(body: CreateTaskBody, createdBy: string | null = null): Task[] {
+        if (!body || typeof body !== 'object') {
+            throw new HttpError(400, 'a task needs a prompt');
+        }
+        const prompt = requireString(body.prompt, 'prompt', MAX_TASK_PROMPT);
+        const dependsOn = idList(body.dependsOn, 'dependsOn');
+        const parentId =
+            body.parentId === undefined || body.parentId === null ? null : requireString(body.parentId, 'parentId', 64);
+        const handoffFrom =
+            body.handoffFrom === undefined || body.handoffFrom === null
+                ? null
+                : this.mustGetPane(requireString(body.handoffFrom, 'handoffFrom', 64)).id;
+        const title = typeof body.title === 'string' && body.title.trim() ? body.title : undefined;
+        let targets: Pane[] = [];
+        let projectId: string;
+        let sessionId = '';
+        if (body.adapter !== undefined) {
+            if (!DELEGATE_ADAPTERS.includes(body.adapter)) {
+                throw new HttpError(400, 'a new pane for a task runs Claude Code, Codex or OpenCode');
+            }
+            sessionId = requireString(body.sessionId, 'sessionId', 64);
+            projectId = this.taskProject([], sessionId);
+        } else {
+            const ids = [...new Set(idList(body.paneIds, 'paneIds'))];
+            if (ids.length === 0) {
+                throw new HttpError(400, 'choose at least one agent pane, or an agent for a new pane');
+            }
+            if (ids.length > MAX_BROADCAST) {
+                throw new HttpError(400, `a prompt goes to at most ${MAX_BROADCAST} panes at once`);
+            }
+            targets = ids.map((id) => this.mustGetPane(id));
+            projectId = this.taskProject(targets);
+        }
+        if (createdBy && this.taskProject([this.mustGetPane(createdBy)]) !== projectId) {
+            throw new HttpError(400, 'an agent can only give tasks to agents of its own project');
+        }
+        if (handoffFrom && this.taskProject([this.mustGetPane(handoffFrom)]) !== projectId) {
+            throw new HttpError(400, 'a handoff comes from a pane of the same project');
+        }
+        refusedAsHttp(() => this.tasks.check(projectId, dependsOn, parentId));
+        if (body.adapter !== undefined) {
+            targets = [
+                this.createPane(sessionId, {
+                    adapter: body.adapter,
+                    title: `${adapterFor(body.adapter).label}: ${taskTitle(prompt, 32)}`,
+                    splitFrom:
+                        createdBy && this.store.getPane(createdBy)?.sessionId === sessionId ? createdBy : undefined,
+                }),
+            ];
+        }
+        return refusedAsHttp(() =>
+            targets.map((pane) =>
+                this.tasks.create({
+                    projectId,
+                    paneId: pane.id,
+                    prompt,
+                    title,
+                    parentId,
+                    dependsOn,
+                    handoffFrom: handoffFrom === pane.id ? null : handoffFrom,
+                    createdBy,
+                }),
+            ),
+        );
+    }
+
+    updateTask(id: string, body: UpdateTaskBody): Task {
+        if (!body || typeof body !== 'object') {
+            throw new HttpError(400, 'nothing to change');
+        }
+        return refusedAsHttp(() => {
+            if (body.action !== undefined) {
+                if (body.action !== 'cancel' && body.action !== 'retry' && body.action !== 'complete') {
+                    throw new HttpError(400, 'action must be cancel, retry or complete');
+                }
+                this.tasks.act(id, body.action);
+            }
+            if (body.title !== undefined || body.prompt !== undefined) {
+                this.tasks.edit(id, {
+                    title: body.title === undefined ? undefined : requireString(body.title, 'title', MAX_TITLE),
+                    prompt:
+                        body.prompt === undefined ? undefined : requireString(body.prompt, 'prompt', MAX_TASK_PROMPT),
+                });
+            }
+            if (body.dependsOn !== undefined || body.parentId !== undefined) {
+                this.tasks.link(id, {
+                    dependsOn: body.dependsOn === undefined ? undefined : idList(body.dependsOn, 'dependsOn'),
+                    parentId:
+                        body.parentId === undefined || body.parentId === null
+                            ? body.parentId
+                            : requireString(body.parentId, 'parentId', 64),
+                });
+            }
+            if (body.moveBefore !== undefined) {
+                this.tasks.move(id, body.moveBefore === null ? null : requireString(body.moveBefore, 'moveBefore', 64));
+            }
+            const task = this.tasks.get(id);
+            if (!task) {
+                throw new HttpError(404, 'task not found');
+            }
+            return task;
+        });
+    }
+
+    deleteTask(id: string): void {
+        refusedAsHttp(() => this.tasks.remove(id));
+    }
+
+    clearTasks(projectId: string): void {
+        this.mustGetProject(projectId);
+        this.tasks.clearFinished(projectId);
+    }
+
+    // An agent delegates through its pane's hook secret: the options come as headers and the prompt as
+    // the body, which a shell script can send without building JSON.
+    hookCreateTask(paneId: string, secret: string, prompt: string, options: Record<string, string | undefined>): Task {
+        const pane = this.mustReportingPane(paneId, secret);
+        const running = this.tasks.runningOn(pane.id);
+        const to = options.to?.trim();
+        const agent = options.agent?.trim();
+        const [task] = this.createTasks(
+            {
+                prompt,
+                title: options.title,
+                ...(to
+                    ? { paneIds: [to] }
+                    : { adapter: (agent || 'codex') as CreateTaskBody['adapter'], sessionId: pane.sessionId }),
+                parentId: options.parent?.trim() ? hookParent(options.parent) : (running?.id ?? null),
+                dependsOn: hookIds(options.after),
+                handoffFrom: options.handoff === '1' ? pane.id : null,
+            },
+            pane.id,
+        );
+        return task;
+    }
+
+    // An agent steers the project's graph the way the tasks view does: each option is a header, a value of
+    // `none` clears a link and `end` moves a task to the end of its queue.
+    hookUpdateTask(
+        paneId: string,
+        secret: string,
+        taskId: string,
+        options: Record<string, string | undefined>,
+        body: string,
+    ): Task {
+        const pane = this.mustReportingPane(paneId, secret);
+        this.mustProjectTask(pane, taskId);
+        const update: UpdateTaskBody = {};
+        if (options.action?.trim()) {
+            update.action = options.action.trim() as UpdateTaskBody['action'];
+        }
+        if (options.title?.trim()) {
+            update.title = options.title;
+        }
+        if (options.prompt === '1') {
+            update.prompt = body;
+        }
+        if (options.after?.trim()) {
+            update.dependsOn = hookIds(options.after);
+        }
+        if (options.parent?.trim()) {
+            update.parentId = hookParent(options.parent);
+        }
+        if (options.before?.trim()) {
+            update.moveBefore = options.before.trim() === 'end' ? null : options.before.trim();
+        }
+        if (Object.keys(update).length === 0) {
+            throw new HttpError(400, 'nothing to change');
+        }
+        return this.updateTask(taskId, update);
+    }
+
+    // `finished` clears the project's finished tasks, as the tasks view's button does.
+    hookDeleteTask(paneId: string, secret: string, taskId: string): void {
+        const pane = this.mustReportingPane(paneId, secret);
+        if (taskId === 'finished') {
+            this.tasks.clearFinished(this.taskProject([pane]));
+            return;
+        }
+        const task = this.mustProjectTask(pane, taskId);
+        if (task.status === 'running') {
+            throw new HttpError(409, 'cancel the task before removing it');
+        }
+        this.deleteTask(taskId);
+    }
+
+    // Opens an agent pane with no task yet, or the session's tasks view, next to the asking pane.
+    hookOpenPane(paneId: string, secret: string, options: Record<string, string | undefined>): Pane {
+        const pane = this.mustReportingPane(paneId, secret);
+        const kind = options.agent?.trim() || 'tasks';
+        if (kind === 'tasks') {
+            const existing = this.store.panesOfSession(pane.sessionId).find((entry) => entry.adapter === 'tasks');
+            return (
+                existing ?? this.createPane(pane.sessionId, { adapter: 'tasks', title: 'Tasks', splitFrom: pane.id })
+            );
+        }
+        if (!DELEGATE_ADAPTERS.includes(kind as AdapterId)) {
+            throw new HttpError(400, 'open tasks, claude, codex or opencode');
+        }
+        this.taskProject([], pane.sessionId);
+        const label = adapterFor(kind as AdapterId).label;
+        return this.createPane(pane.sessionId, {
+            adapter: kind as AdapterId,
+            title: options.title?.trim() ? options.title.trim().slice(0, MAX_TITLE) : label,
+            splitFrom: pane.id,
+        });
+    }
+
+    private mustProjectTask(pane: Pane, taskId: string): Task {
+        const task = this.tasks.get(taskId);
+        if (!task || task.projectId !== this.taskProject([pane])) {
+            throw new HttpError(404, 'task not found');
+        }
+        return task;
+    }
+
+    // Plain text so the script can read it: the status on the first line, then the result.
+    hookTask(paneId: string, secret: string, taskId: string | null): string {
+        const pane = this.mustReportingPane(paneId, secret);
+        const projectId = this.taskProject([pane]);
+        if (taskId === null) {
+            const panes = this.store
+                .sessionsOfProject(projectId)
+                .flatMap((session) => this.store.panesOfSession(session.id))
+                .filter((entry) => adapterFor(entry.adapter).kind === 'agent');
+            const tasks = this.tasks.list().filter((task) => task.projectId === projectId);
+            return [
+                'Agent panes (use an id with --to):',
+                ...panes.map(
+                    (entry) =>
+                        `${entry.id}  ${adapterFor(entry.adapter).label}  ${this.panes.status(entry.id) ?? ''}  ${entry.title}${entry.id === pane.id ? '  (you)' : ''}`,
+                ),
+                '',
+                'Tasks:',
+                ...(tasks.length === 0
+                    ? ['(none)']
+                    : tasks.map(
+                          (task) =>
+                              `${task.id}  ${task.status}  ${this.store.getPane(task.paneId)?.title ?? 'closed pane'}  ${task.title}${task.paneId === pane.id ? '  (yours)' : ''}${task.dependsOn.length > 0 ? `  after: ${task.dependsOn.join(',')}` : ''}${task.parentId ? `  parent: ${task.parentId}` : ''}`,
+                      )),
+                '',
+            ].join('\n');
+        }
+        const task = this.tasks.get(taskId);
+        if (!task || task.projectId !== projectId) {
+            throw new HttpError(404, 'task not found');
+        }
+        return `${task.status}\n${task.result ?? ''}\n`;
+    }
+
+    private mustReportingPane(paneId: string, secret: string): Pane {
+        const pane = this.store.getPane(paneId);
+        if (!pane || !this.panes.isReport(paneId, secret)) {
+            throw new HttpError(403, 'hook refused');
+        }
+        return pane;
+    }
+
+    // The project every target belongs to; tasks never cross projects.
+    private taskProject(panes: Pane[], sessionId?: string): string {
+        const projects = new Set<string>();
+        for (const pane of panes) {
+            const session = this.mustGetSession(pane.sessionId);
+            if (adapterFor(pane.adapter).kind !== 'agent') {
+                throw new HttpError(400, `${pane.title} is not an agent pane`);
+            }
+            if (session.archived) {
+                throw new HttpError(409, `restore the session of ${pane.title} first`);
+            }
+            projects.add(session.projectId);
+        }
+        if (sessionId) {
+            const session = this.mustGetSession(sessionId);
+            if (session.archived) {
+                throw new HttpError(409, 'restore the session first');
+            }
+            projects.add(session.projectId);
+        }
+        if (projects.size !== 1) {
+            throw new HttpError(400, 'every pane of a task must belong to the same project');
+        }
+        return [...projects][0];
+    }
+
+    private handoffContext(paneId: string): { label: string; reply: string | null; notes: string } | null {
+        const pane = this.store.getPane(paneId);
+        if (!pane) {
+            return null;
+        }
+        const finished = this.tasks
+            .list()
+            .filter((task) => task.paneId === paneId && task.status === 'done' && task.result)
+            .slice(-3);
+        const reply =
+            this.tasks.lastReply(paneId) ??
+            finished.at(-1)?.result ??
+            this.panes.views().find((view) => view.id === paneId)?.detail ??
+            null;
+        return {
+            label: `${pane.title} (${adapterFor(pane.adapter).label})`,
+            reply,
+            notes: [
+                this.notes.current(paneId),
+                ...finished
+                    .filter((task) => task.result !== reply)
+                    .map((task) => `Finished task "${task.title}":\n${task.result}`),
+            ]
+                .filter((part) => part.trim())
+                .join('\n\n'),
+        };
     }
 
     private statusLine(paneId: string, secret: string, payload: Record<string, unknown>): boolean {
@@ -760,7 +1235,12 @@ export class Hub {
             this.store.updateSession(session.id, named);
             this.scheduleBroadcast();
         }
-        if (retry && event === 'Stop' && pane.adapter === 'claude' && (named?.titleSource ?? session.titleSource) === 'prompt') {
+        if (
+            retry &&
+            event === 'Stop' &&
+            pane.adapter === 'claude' &&
+            (named?.titleSource ?? session.titleSource) === 'prompt'
+        ) {
             const timer = setTimeout(() => {
                 this.namingTimers.delete(timer);
                 this.nameSession(paneId, event, payload, false);
@@ -807,39 +1287,50 @@ export class Hub {
         }
     }
 
-    paneNotes(id: string): PaneNotes {
-        this.mustGetPane(id);
-        return this.notes.read(id);
+    readNotes(scope: NotesScope, id: string): PaneNotes {
+        return this.notesOf(scope, id).read(id);
     }
 
-    lockNotes(id: string, body: NotesLockBody): NotesMeta {
-        this.mustGetPane(id);
+    lockNotes(scope: NotesScope, id: string, body: NotesLockBody): NotesMeta {
+        const notes = this.notesOf(scope, id);
         const holder = notesHolder(body?.holder);
         if (body.version !== undefined && typeof body.version !== 'string') {
             throw new HttpError(400, 'version must be a string');
         }
-        return refusedAsHttp(() => this.notes.lock(id, holder, body.version));
+        return refusedAsHttp(() => notes.lock(id, holder, body.version));
     }
 
-    unlockNotes(id: string, body: NotesLockBody): void {
-        this.mustGetPane(id);
-        this.notes.unlock(id, notesHolder(body?.holder));
+    unlockNotes(scope: NotesScope, id: string, body: NotesLockBody): void {
+        this.notesOf(scope, id).unlock(id, notesHolder(body?.holder));
     }
 
-    saveNotes(id: string, body: SaveNotesBody): PaneNotes {
-        this.mustGetPane(id);
+    saveNotes(scope: NotesScope, id: string, body: SaveNotesBody): PaneNotes {
+        const notes = this.notesOf(scope, id);
         const holder = notesHolder(body?.holder);
         if (typeof body.content !== 'string' || typeof body.version !== 'string') {
             throw new HttpError(400, 'content and version are required');
         }
-        return refusedAsHttp(() => this.notes.save(id, holder, body.version, body.content));
+        return refusedAsHttp(() => notes.save(id, holder, body.version, body.content));
+    }
+
+    private notesOf(scope: NotesScope, id: string): NotesStore {
+        if (scope === 'project') {
+            this.mustGetProject(id);
+            return this.projectNotes;
+        }
+        this.mustGetPane(id);
+        return this.notes;
     }
 
     // Claude names the file it is about to edit, so the drawer can wait instead of racing it. Other
     // agents give no notice; their writes show up through the notes watcher.
     private trackNotesEdit(paneId: string, event: string, payload: Record<string, unknown>): void {
+        const projectId = this.store.getSession(this.store.getPane(paneId)?.sessionId ?? '')?.projectId;
         if (event === 'Stop' || event === 'SessionEnd') {
             this.notes.agentDone(paneId);
+            if (projectId) {
+                this.projectNotes.agentDone(projectId, paneId);
+            }
             return;
         }
         if (event !== 'PreToolUse' && event !== 'PostToolUse') {
@@ -847,13 +1338,21 @@ export class Hub {
         }
         const input = payload.tool_input;
         const file = input && typeof input === 'object' ? (input as Record<string, unknown>).file_path : undefined;
-        if ((payload.tool_name !== 'Edit' && payload.tool_name !== 'Write') || !this.notes.isFile(paneId, file)) {
+        if (payload.tool_name !== 'Edit' && payload.tool_name !== 'Write') {
             return;
         }
-        if (event === 'PreToolUse') {
-            this.notes.agentEditing(paneId);
-        } else {
-            this.notes.agentDone(paneId);
+        if (this.notes.isFile(paneId, file)) {
+            if (event === 'PreToolUse') {
+                this.notes.agentEditing(paneId);
+            } else {
+                this.notes.agentDone(paneId);
+            }
+        } else if (projectId && this.projectNotes.idOf(file) === projectId) {
+            if (event === 'PreToolUse') {
+                this.projectNotes.agentEditing(projectId, paneId);
+            } else {
+                this.projectNotes.agentDone(projectId, paneId);
+            }
         }
     }
 
@@ -876,9 +1375,17 @@ export class Hub {
         if (spec.adapter === 'preview') {
             this.requirePreviewUrl(spec.command);
         }
-        if ((spec.adapter === 'claude' || spec.adapter === 'opencode') && spec.command !== undefined) {
+        if (
+            (spec.adapter === 'claude' || spec.adapter === 'opencode' || spec.adapter === 'codex') &&
+            spec.command !== undefined
+        ) {
             const command = requireString(spec.command, 'command', MAX_COMMAND);
-            const problem = spec.adapter === 'claude' ? claudeArgsProblem(command) : opencodeArgsProblem(command);
+            const problem =
+                spec.adapter === 'claude'
+                    ? claudeArgsProblem(command)
+                    : spec.adapter === 'codex'
+                      ? codexArgsProblem(command)
+                      : opencodeArgsProblem(command);
             if (problem) {
                 throw new HttpError(400, problem);
             }
@@ -898,7 +1405,7 @@ export class Hub {
 
     private insertPaneRecord(session: Session, spec: PaneSpec): Pane {
         const adapter = adapterFor(spec.adapter);
-        const takesArgs = spec.adapter === 'claude' || spec.adapter === 'opencode';
+        const takesArgs = spec.adapter === 'claude' || spec.adapter === 'opencode' || spec.adapter === 'codex';
         const command =
             spec.adapter === 'preview'
                 ? this.requirePreviewUrl(spec.command)
@@ -950,7 +1457,10 @@ export class Hub {
         for (const workspace of this.store.listWorkspaces()) {
             const missing = paneIds(workspace.layout).filter((paneId) => !existing.has(paneId));
             if (missing.length > 0) {
-                const layout = missing.reduce<Layout | null>((rest, paneId) => removePane(rest, paneId), workspace.layout);
+                const layout = missing.reduce<Layout | null>(
+                    (rest, paneId) => removePane(rest, paneId),
+                    workspace.layout,
+                );
                 this.store.updateWorkspace(workspace.id, { layout });
             }
         }
@@ -965,7 +1475,9 @@ export class Hub {
         }
         const branch = requireString(spec.branch, 'branch', MAX_TITLE);
         const base =
-            spec.base === undefined || spec.base === null || spec.base === '' ? undefined : requireString(spec.base, 'base', MAX_TITLE);
+            spec.base === undefined || spec.base === null || spec.base === ''
+                ? undefined
+                : requireString(spec.base, 'base', MAX_TITLE);
         try {
             return await this.worktrees.create(project.path, project.name, branch, base);
         } catch (error) {
@@ -979,6 +1491,7 @@ export class Hub {
     private removeSessionPanes(sessionId: string): void {
         for (const pane of this.store.panesOfSession(sessionId)) {
             this.closeOnCleanExit.delete(pane.id);
+            this.tasks.paneRemoved(pane.id);
             this.panes.remove(pane.id);
             this.notes.remove(pane.id);
             this.attachments.remove(pane.id);
@@ -1002,7 +1515,14 @@ export class Hub {
             return;
         }
         const text = body ? `${pane.title}: ${body}` : pane.title;
-        this.emit({ type: 'attention', paneId: pane.id, sessionId: session.id, status, title: session.title, body: text });
+        this.emit({
+            type: 'attention',
+            paneId: pane.id,
+            sessionId: session.id,
+            status,
+            title: session.title,
+            body: text,
+        });
         this.push.attention({ paneId: pane.id, status, sessionTitle: session.title, body: text });
     }
 
@@ -1014,6 +1534,68 @@ export class Hub {
     async sessionFileContents(id: string, path: string): Promise<FileContents> {
         const session = this.mustGetSession(id);
         return this.readChanges(() => this.changes.contents(session.cwd, requireString(path, 'path', 4096)));
+    }
+
+    // The editor works in the session's folder: the project's, or the session's worktree.
+    async sessionTree(id: string, paths: string[]): Promise<FileTree> {
+        const session = this.mustGetSession(id);
+        return this.useFiles(() => this.files.tree(session.cwd, paths));
+    }
+
+    async sessionFileList(id: string): Promise<ProjectFileList> {
+        const session = this.mustGetSession(id);
+        return this.useFiles(() => this.files.list(session.cwd));
+    }
+
+    searchSessionFiles(id: string, query: unknown): Promise<SearchResult> {
+        const session = this.mustGetSession(id);
+        return this.useFiles(() => this.files.search(session.cwd, query));
+    }
+
+    readSessionFile(id: string, path: unknown, known: string | null): Promise<EditorFile> {
+        const session = this.mustGetSession(id);
+        return this.useFiles(() => this.files.read(session.cwd, path, known));
+    }
+
+    async writeSessionFile(
+        id: string,
+        path: unknown,
+        text: string,
+        base: string | null,
+        force: boolean,
+    ): Promise<SavedFile> {
+        const session = this.mustGetSession(id);
+        const saved = await this.useFiles(() => this.files.write(session.cwd, path, text, base, force));
+        this.refreshGitSoon(session.cwd);
+        return saved;
+    }
+
+    async sessionFileAction(id: string, body: unknown): Promise<FileActionResult> {
+        const session = this.mustGetSession(id);
+        const result = await this.useFiles(() => this.files.act(session.cwd, body));
+        this.refreshGitSoon(session.cwd);
+        return result;
+    }
+
+    private async useFiles<T>(action: () => T | Promise<T>): Promise<T> {
+        try {
+            return await action();
+        } catch (error) {
+            if (error instanceof FilesError) {
+                throw new HttpError(error.status, error.message);
+            }
+            const code = (error as NodeJS.ErrnoException | null)?.code;
+            if (code === 'EACCES' || code === 'EPERM') {
+                throw new HttpError(403, 'permission denied');
+            }
+            if (code === 'ENOENT' || code === 'ENOTDIR') {
+                throw new HttpError(404, 'it is no longer there');
+            }
+            if (code === 'EEXIST' || code === 'ENOTEMPTY' || code === 'EISDIR' || code === 'ELOOP') {
+                throw new HttpError(409, (error as Error).message);
+            }
+            throw error;
+        }
     }
 
     private async readChanges<T>(read: () => Promise<T>): Promise<T> {

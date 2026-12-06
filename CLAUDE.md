@@ -24,7 +24,7 @@ npm run dev:web                  # Vite on :4774, proxies /api and /ws to the da
 node bin/voltran.mjs up|down|status|add|new|autostart   # the CLI, same as `voltran` after npm link
 ```
 
-Biome formats and lints the code (`biome.json`: 4-space indent, single quotes, 140 columns; the
+Biome formats and lints the code (`biome.json`: 4-space indent, single quotes, 120 columns; the
 recommended rules minus those that fight deliberate patterns, such as control characters in terminal
 regexes). Beyond that, match the surrounding code: no comments except for a constraint the code
 cannot show (a `biome-ignore` names its reason), every file ends with a newline. Commit
@@ -102,7 +102,7 @@ once the user trusts it, and keeps that trust by the command's hash, so the comm
 same for every pane. A Codex pane uses `ActivityTracker` until its first hook arrives and
 `codexTransition` after that. Other agents use `ActivityTracker` (output streaming / quiet / bell
 heuristics). Adapters (`claude`, `opencode`, `codex`, `antigravity`, `shell`, `command`, `subagent`,
-and the processless `preview` and `changes`)
+and the processless `preview`, `changes`, `editor` and `tasks`)
 are defined in `adapters.ts`.
 
 **Session titles.** A session created without a title is `titleSource: 'pending'` and needs a pane
@@ -172,7 +172,23 @@ only, which Claude's sandbox also takes as write access; OpenCode gets `GUIDE.md
 name opened with O_EXCL, then a rename), modes change only on real files and folders, and a linked,
 hard-linked or non-regular notes file reads as empty and never has its mode changed (`openNote`). `NOTES_GUIDE` is the
 one copy of what agents are told. A daemon start restores permissions and deletes the notes of panes
-that no longer exist.
+that no longer exist. Project notes are a second `NotesStore` keyed by project id in
+`~/.voltran/project-notes` (`PROJECT_NOTES_GUIDE`, `$VOLTRAN_PROJECT_NOTES`, routes under
+`/api/projects/:id/notes`, `ProjectView.notes`); the `notes` event carries a `scope`. `notes-hook.sh`
+takes the scope as its second argument and runs as one hook per scope, so each has the whole output
+budget. Its "changed" marks sit next to the pane's folder (`<pane>.changed`, `<pane>.project.changed`):
+a user save marks the pane, and any change to a project's notes marks every pane of the project but
+the one whose agent wrote it (the agent lock's holder). The drawer's Pane/Project tab is
+`notesProject` in the web store.
+
+**Update notice.** `daemon/src/updates.ts` (`UpdateChecker`) is the daemon's only request of its own to
+the internet: `fetchLatest` asks `registry.npmjs.org/voltran/latest` with no headers of Voltran's own, at
+start and then when the answer in `~/.voltran/update.json` is a day old, and any failure reads as no
+answer, retried only the next day. `skipReason` turns it off for `updates.check: false`,
+`VOLTRAN_NO_UPDATE_CHECK`, a dev daemon and a git checkout (so it never runs in this repository).
+`AppState.update` is set only for a newer version, with the command that updates this copy
+(`upgradeCommand`: `brew upgrade voltran` for one under Homebrew's Cellar, else `npm i -g voltran`); the sidebar footer shows it, dismissed per version in
+`localStorage`, and `voltran doctor` asks the registry itself (`updatesCheck`).
 
 **Phone notifications.** `daemon/src/push.ts` (`PushNotifier`) gets every `hub.attention()` and
 sends one Web Push message per batch to each paired phone after `push.delaySeconds`, but only for
@@ -195,6 +211,34 @@ URL, whose query keys are the field ids in `.github/ISSUE_TEMPLATE/bug_report.ym
 the checks itself so they work while the daemon is down, and never creates the home or the token.
 The results go into a public issue: keep secrets, file contents and pane output out of them, and
 write paths through `redactHome`.
+
+**Tasks.** `daemon/src/tasks.ts` (`TaskBoard`) keeps queued prompts in the `tasks` table, project-scoped
+and pointed at one agent pane each, and runs every pane's queue in `position` order: the first queued
+task whose `dependsOn` are all done is typed in with `PaneManager.submit` (a bracketed paste when the
+agent turned it on, then Enter on its own) once the pane is `idle` or `done` and its output has been
+quiet for a second (`settleMs`, at most `settleCapMs`): Claude reports `SessionStart` before its input
+box takes keys. A prompt the agent did not start on within `confirmMs` gets Enter again, then is typed
+once more, only while the pane still sits ready. `wake` starts a pane no window has opened. `PaneManager`'s `onStatus` drives it: `working` after the submit, then `done`
+finishes the task with the last reply the `Stop`/`TurnEnd` hook carried (`TaskBoard.reply`, read on the
+next tick because the hook reports it after the status change). A reply that ends with a question
+(`asksUser`) keeps the task running until the next turn ends, so dependents never start on a question;
+`exited` fails it, a plain `idle` after work cancels it, but the 90 s silence `idle` does not. A failed
+or cancelled dependency fails what waits for it, a closed pane cancels its queue, and tasks running at
+a daemon start are failed. `composePrompt` puts dependency results and a `handoffFrom` pane's last reply
+and notes in front of the prompt. Agents delegate through `task.sh` (`$VOLTRAN_TASK`), which sends the
+pane's hook secret to `/api/hooks/:pane/tasks` (POST creates, PATCH/DELETE `/tasks/:id` steer the graph
+like the tasks view's buttons, `none` clearing a link) and `/api/hooks/:pane/panes` (an agent pane with no
+task, or the session's tasks view), the options as `X-Voltran-*` headers and the prompt as the body, so
+the script needs no JSON; `tasks-guide.md` tells Claude (a `SessionStart` hook) and OpenCode (an
+instruction) how, so keep it in step with the script. `shared/src/tasks.ts` holds the types and
+`layoutTasks`, the graph's columns; the web app's `TasksView` (a `tasks` page pane) draws it, with a
+running task's live subagents as synthetic subtasks (`withSubagents`), and `TaskDialog` composes tasks. The agents view
+(`components/AgentsView.tsx`, an overlay like the changes view) draws one exchange as a pannable,
+zoomable left-to-right canvas (`flowLinks`, `layoutFlow`, `wire`) beside its messages, and then a summary; `web/src/agents.ts` holds its DOM-free parts. `followDelegations` runs on every
+state in `setApp`: with `autoAgenticViewEnabled` on, a task with `createdBy` the window has not seen opens
+it (a new exchange, unless one with unfinished tasks is in that project or on screen), and the end of
+every task in the exchange opens it again for the summary; a retry makes it unfinished again. ⌘K opens it
+at `exchangeSince`: the oldest unfinished task, else the root task of the last delegation.
 
 **Layout** is a tree in `shared/src/layout.ts` (`insertPane`, `removePane`, `movePane`). The web app
 edits it locally and sends the whole tree with `PATCH /api/sessions/:id`; the hub rejects a layout
@@ -230,6 +274,29 @@ filter or textconv) and the working tree's itself with `O_NOFOLLOW`, and the web
 in Monaco (`web/src/monaco.ts`, loaded on first use with only the editor worker and the basic
 languages, no language service). The same view is the ⌃⌥G overlay and a `changes` pane, which,
 like `preview`, is a `page` adapter that runs no process.
+
+**Editor.** An `editor` pane (a `page` adapter) browses and edits its session's `cwd`.
+`daemon/src/files.ts` (`ProjectFiles`) takes paths relative to that folder only (`relativePath`) and
+resolves every one with `realpath` to check it stays inside, links included; rename and delete act on
+the link itself. Reads return a `version` (a hash of the bytes) and answer `unchanged` to a client that
+sends it; a save is refused with 409 unless the file is still the version the client edited (or it
+forces it), and writes in place to keep the mode and links. Text is valid UTF-8 without NUL, so a
+save never rewrites bytes the editor could not show. Trash goes to `~/.Trash` or the freedesktop.org
+trash (`systemTrash`), and reports `trashed: false` instead of deleting when it cannot. Search in
+files (⇧⌘F, `POST …/files/search`) goes through the files `list` names in a worker thread
+(`search.ts`, `search-worker.ts`) with JavaScript regular expressions, as Monaco's find has them, so a
+slow pattern never holds up the daemon: it stops itself after a budget, is ended after a timeout, and a
+newer search of the same folder ends it. In the web app,
+`editor-session.ts` (`EditorSession`, one per pane, kept across unmounts like `TerminalSession`) holds
+the tabs and a Monaco model per open file, polls the active file and the expanded folders, and applies
+a file changed on disk as one undoable edit (`minimalEdit`), or marks a conflict when it has unsaved
+changes; `editor.ts` holds the DOM-free parts (`editorCommand` for its keys, `rankFiles` for ⌘P,
+`parseMemory` for the tabs kept in `localStorage`, `gitMarks` for the tree's git colours from the
+changes list, whose `prefix` places the session's folder in the repository). The settings file opens
+as the tab `SETTINGS_TAB` (a path no file in the folder can have), which `EditorSession` reads and
+writes through `GET`/`PUT /api/settings/file`: routes that take no path and edit only the daemon's
+own settings file, through a link to its target, so `~/.voltran` itself is never browsable. Monaco's
+basic languages have no JSON, so `jsonc.ts` registers a Monarch tokenizer for it.
 
 **Worktrees.** A session created with `worktree: { branch, base? }` gets a `git worktree` under
 `~/.voltran/worktrees/<project>/<branch>` (`daemon/src/worktrees.ts`); `Session.worktree` is its

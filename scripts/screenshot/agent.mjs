@@ -12,7 +12,7 @@ const argValue = (name) => {
 };
 const scene = argValue('--scene') ?? basename(process.cwd());
 const cwd = process.cwd();
-const home = homedir();
+const home = process.env.VOLTRAN_DEMO_HOME || homedir();
 const shownCwd = cwd.replace(join(DEMO, 'code'), join(home, 'code'));
 const tilde = shownCwd.replace(home, '~');
 
@@ -35,10 +35,16 @@ const cols = () => process.stdout.columns || 100;
 const settingsFile = argValue('--settings');
 let hookSettings = null;
 try {
-    hookSettings = settingsFile ? JSON.parse(settingsFile.startsWith('{') ? settingsFile : readFileSync(settingsFile, 'utf8')) : null;
+    hookSettings = settingsFile
+        ? JSON.parse(settingsFile.startsWith('{') ? settingsFile : readFileSync(settingsFile, 'utf8'))
+        : null;
 } catch {}
 function claudeHook(event, payload) {
     const command = hookSettings?.hooks?.[event]?.[0]?.hooks?.[0]?.command;
+    if (command) spawnSync('sh', ['-c', command], { input: JSON.stringify(payload) });
+}
+function claudeStatusLine(payload) {
+    const command = hookSettings?.statusLine?.command;
     if (command) spawnSync('sh', ['-c', command], { input: JSON.stringify(payload) });
 }
 function opencodeHook(event, payload) {
@@ -163,10 +169,17 @@ SCENES['checkout-api'] = {
             ...userPrompt(
                 'Stripe webhooks that fail with a 5xx from our handler are dropped for good. Retry them with exponential backoff and park the ones that run out of attempts in a dead-letter table. Keep the handler idempotent.',
             ),
-            ...said("I'll start by looking at how webhook delivery works today, and map every place that could retry an event."),
+            ...said(
+                "I'll start by looking at how webhook delivery works today, and map every place that could retry an event.",
+            ),
             ...tool('Search', 'pattern: "Deliver\\(|Process\\(", path: "internal"', [`Found ${bold('7')} files`]),
             ...tool('Read', 'internal/webhooks/handler.go', [`Read ${bold('31')} lines`]),
-            ...tool(`${purple('Explore')}`, 'Map every webhook retry path', [grey('Running in the background (↓ to manage)')], purple),
+            ...tool(
+                `${purple('Explore')}`,
+                'Map every webhook retry path',
+                [grey('Running in the background (↓ to manage)')],
+                purple,
+            ),
             ...said(
                 "Delivery returns the processor's error and nothing retries it, so a single 5xx loses the event. I'll add the backoff to the handler and park events after 8 attempts.",
             ),
@@ -190,7 +203,9 @@ SCENES['checkout-api'] = {
             ...tool('Write', 'migrations/0007_webhook_dead_letters.sql', [
                 `Wrote ${bold('7')} lines to ${bold('migrations/0007_webhook_dead_letters.sql')}`,
             ]),
-            ...tool('Bash', 'go test ./internal/webhooks/... -run Backoff', ['ok      github.com/lumenpay/api/internal/webhooks   0.412s']),
+            ...tool('Bash', 'go test ./internal/webhooks/... -run Backoff', [
+                'ok      github.com/lumenpay/api/internal/webhooks   0.412s',
+            ]),
             `${orange('✽')} ${orange('Wiring the dead-letter store…')} ${grey(`(3m 41s · esc to interrupt)`)}`,
             `  ${grey('⎿')}  ${grey('Next: Add a replay command for parked events')}`,
             '',
@@ -217,17 +232,38 @@ SCENES['checkout-api'] = {
             ...ctx.base,
             tool_name: 'Agent',
             tool_use_id: 'toolu_01Explore',
-            tool_input: { description: 'Map every webhook retry path', subagent_type: 'Explore', run_in_background: true, prompt: '…' },
+            tool_input: {
+                description: 'Map every webhook retry path',
+                subagent_type: 'Explore',
+                run_in_background: true,
+                prompt: '…',
+            },
         });
         claudeHook('SubagentStart', { ...ctx.base, agent_id: agentId, agent_type: 'Explore' });
         claudeHook('PostToolUse', {
             ...ctx.base,
             tool_name: 'Agent',
             tool_use_id: 'toolu_01Explore',
-            tool_input: { description: 'Map every webhook retry path', subagent_type: 'Explore', run_in_background: true },
+            tool_input: {
+                description: 'Map every webhook retry path',
+                subagent_type: 'Explore',
+                run_in_background: true,
+            },
             tool_response: { agentId, status: 'async_launched' },
         });
-        claudeHook('PreToolUse', { ...ctx.base, tool_name: 'Edit', tool_input: { file_path: `${shownCwd}/internal/webhooks/handler.go` } });
+        claudeHook('PreToolUse', {
+            ...ctx.base,
+            tool_name: 'Edit',
+            tool_input: { file_path: `${shownCwd}/internal/webhooks/handler.go` },
+        });
+        const inSeconds = (seconds) => Math.floor(Date.now() / 1000) + seconds;
+        claudeStatusLine({
+            ...ctx.base,
+            rate_limits: {
+                five_hour: { used_percentage: 64, resets_at: inSeconds(2 * 3600 + 14 * 60) },
+                seven_day: { used_percentage: 31, resets_at: inSeconds(3 * 86400 + 5 * 3600) },
+            },
+        });
         if (process.env.VOLTRAN_NOTES) writeFileSync(process.env.VOLTRAN_NOTES, NOTES);
     },
 };
@@ -237,10 +273,16 @@ SCENES['refunds-rate-limit'] = {
     lines() {
         return [
             ...claudeHeader(this.model),
-            ...userPrompt('Add a per-merchant rate limit to POST /v1/refunds: 20 requests a minute, 429 with Retry-After above it.'),
+            ...userPrompt(
+                'Add a per-merchant rate limit to POST /v1/refunds: 20 requests a minute, 429 with Retry-After above it.',
+            ),
             ...tool('Read', 'internal/refunds/refunds.go', [`Read ${bold('24')} lines`]),
-            ...tool('Write', 'internal/refunds/ratelimit.go', [`Wrote ${bold('58')} lines to ${bold('internal/refunds/ratelimit.go')}`]),
-            ...tool('Bash', 'go test ./internal/refunds/...', ['ok      github.com/lumenpay/api/internal/refunds   0.388s']),
+            ...tool('Write', 'internal/refunds/ratelimit.go', [
+                `Wrote ${bold('58')} lines to ${bold('internal/refunds/ratelimit.go')}`,
+            ]),
+            ...tool('Bash', 'go test ./internal/refunds/...', [
+                'ok      github.com/lumenpay/api/internal/refunds   0.388s',
+            ]),
             ...said(
                 'Done. Refunds are now limited to 20 a minute per merchant with a token bucket keyed by merchant id; requests above it get 429 and a Retry-After header in seconds. Tests cover the burst, the refill and the header.',
             ),
@@ -265,7 +307,9 @@ SCENES['flaky-invoices'] = {
         return [
             ...claudeHeader(this.model),
             ...userPrompt('invoice-table.test.tsx fails about one run in five on CI. Find out why and fix it.'),
-            ...tool('Bash', 'pnpm vitest run components/InvoiceTable --repeat 20', [`${red('2 failed')} | ${green('18 passed')}`]),
+            ...tool('Bash', 'pnpm vitest run components/InvoiceTable --repeat 20', [
+                `${red('2 failed')} | ${green('18 passed')}`,
+            ]),
             ...said(
                 'The test sorts by "Due date" and reads the first row before the sort has re-rendered. I want to run the suite in CI mode to confirm.',
             ),
@@ -301,8 +345,10 @@ function CHECKOUT_TRANSCRIPT() {
     const at = (sec) => new Date(t0 + sec * 1000).toISOString();
     const lines = [];
     let n = 0;
-    const user = (content, sec) => lines.push({ type: 'user', timestamp: at(sec), cwd: shownCwd, message: { role: 'user', content } });
-    const asst = (content, sec) => lines.push({ type: 'assistant', timestamp: at(sec), message: { role: 'assistant', model, content } });
+    const user = (content, sec) =>
+        lines.push({ type: 'user', timestamp: at(sec), cwd: shownCwd, message: { role: 'user', content } });
+    const asst = (content, sec) =>
+        lines.push({ type: 'assistant', timestamp: at(sec), message: { role: 'assistant', model, content } });
     const say = (text, sec) => asst([{ type: 'text', text }], sec);
     const call = (name, input, result, sec, pending = false) => {
         const id = `toolu_01${String(++n).padStart(2, '0')}`;
@@ -396,7 +442,8 @@ function writeSubagent(ctx, agentId) {
     const id = () => `toolu_${String(++n).padStart(2, '0')}`;
     const lines = [];
     const user = (content, s) => lines.push({ type: 'user', timestamp: at(s), message: { role: 'user', content } });
-    const asst = (content, s) => lines.push({ type: 'assistant', timestamp: at(s), message: { role: 'assistant', content } });
+    const asst = (content, s) =>
+        lines.push({ type: 'assistant', timestamp: at(s), message: { role: 'assistant', content } });
     const call = (name, input, result, s) => {
         const t = id();
         asst([{ type: 'tool_use', id: t, name, input }], s);
@@ -513,15 +560,270 @@ function codexFooter() {
     return `${spin} ${bold('Working')} ${grey(`(${t} • esc to interrupt)`)}`;
 }
 
+// The feature images: a lead Claude in the webhook-replay worktree delegates through task.sh, and the
+// agents it opens there answer each prompt Voltran types in by its key.
+const CREW_SCENE = 'webhook-replay';
+const crew = scene === 'lead' || scene === CREW_SCENE;
+const CREW_WORK = [
+    {
+        key: 'every code path',
+        seconds: 3,
+        tools: [
+            ['Grep', 'park\\(|deadLetter', `Found ${bold('4')} files`],
+            ['Read', 'internal/webhooks/retry.go', `Read ${bold('112')} lines`],
+        ],
+        reply: 'Events are parked in two places: retry.go after the 8th failed attempt, and handler.go for unknown event types. Both write the raw payload, the last status and the attempt count to webhook_dead_letters; nothing reads them back yet.',
+    },
+    {
+        key: 'Add ListParked',
+        seconds: 5,
+        tools: [
+            ['Edit', 'internal/store/deadletters.go', `${green('+48')} ${red('-2')}`],
+            ['Write', 'migrations/0008_dead_letter_replayed_at.sql', `Wrote ${bold('5')} lines`],
+            ['Bash', 'go test ./internal/store/...', 'ok  github.com/lumenpay/api/internal/store  0.291s'],
+        ],
+        reply: 'Added ListParked(since, limit) and MarkReplayed(id) to DeadLetterStore, with migration 0008 for a replayed_at column and an index on parked_at. go test ./internal/store/... passes.',
+    },
+    {
+        key: 'replay-webhooks subcommand',
+        tools: [
+            ['Read', 'cmd/checkout/main.go', `Read ${bold('86')} lines`],
+            ['Write', 'cmd/checkout/replay.go', `Wrote ${bold('71')} lines`],
+        ],
+        working: 'Wiring --since and --dry-run into the replay command',
+    },
+];
+const crewTurns = [];
+const crewWork = (prompt) => CREW_WORK.find((work) => asked(prompt).includes(work.key));
+const asked = (prompt) =>
+    prompt
+        .split(/Your task:\s*/)
+        .at(-1)
+        .trim();
+const shortId = (id) => `${id.slice(0, 8)}…`;
+
+const codexHooks = {};
+for (let i = 0; i < args.length - 1; i++) {
+    const match = args[i] === '-c' && /^hooks\.(\w+)=.*command=("(?:[^"\\]|\\.)*")/.exec(args[i + 1]);
+    if (match) codexHooks[match[1]] = JSON.parse(match[2]);
+}
+function codexHook(event, payload) {
+    const command = codexHooks[event];
+    if (command) spawnSync('sh', ['-c', command], { input: JSON.stringify(payload) });
+}
+
+let crewBase = null;
+function crewHook(event, payload = {}) {
+    if (kind === 'claude') {
+        const names = { start: 'SessionStart', prompt: 'UserPromptSubmit', tool: 'PreToolUse', stop: 'Stop' };
+        const extra =
+            event === 'prompt'
+                ? { prompt: payload.text }
+                : event === 'tool'
+                  ? { tool_name: payload.text }
+                  : event === 'stop'
+                    ? { last_assistant_message: payload.text }
+                    : {};
+        claudeHook(names[event], { ...crewBase, ...extra });
+    } else if (kind === 'codex') {
+        const names = { start: 'SessionStart', prompt: 'UserPromptSubmit', tool: 'PreToolUse', stop: 'Stop' };
+        const extra =
+            event === 'prompt'
+                ? { prompt: payload.text }
+                : event === 'tool'
+                  ? { tool_name: payload.text }
+                  : event === 'stop'
+                    ? { last_assistant_message: payload.text }
+                    : {};
+        codexHook(names[event], { session_id: 'demo', cwd, ...extra });
+    } else if (event === 'start') {
+        opencodeHook('Ready', {});
+    } else if (event === 'prompt') {
+        opencodeHook('PromptSubmit', { prompt: payload.text });
+    } else if (event === 'tool') {
+        opencodeHook('ToolStart', { tool_name: payload.text });
+    } else if (event === 'stop') {
+        opencodeHook('TurnEnd', { outcome: 'completed', message: payload.text });
+    }
+}
+
+function task(...words) {
+    const result = spawnSync(process.env.VOLTRAN_TASK, words, { encoding: 'utf8' });
+    return result.stdout.trim().split('\n')[0];
+}
+
+async function lead(turn) {
+    const step = (name, argText, result) => {
+        turn.tools.push([name, argText, result]);
+        draw();
+    };
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    crewHook('tool', { text: 'Bash' });
+    step('Bash', '"$VOLTRAN_TASK" board', `pane ${shortId(task('board'))}`);
+    const agents = {};
+    for (const agent of ['claude', 'codex', 'opencode']) {
+        crewHook('tool', { text: 'Bash' });
+        agents[agent] = task('spawn', '--agent', agent);
+        step('Bash', `"$VOLTRAN_TASK" spawn --agent ${agent}`, `pane ${shortId(agents[agent])}`);
+        await pause(300);
+    }
+    const delegate = (to, title, prompt, after = []) => {
+        const id = task(
+            'delegate',
+            '--to',
+            agents[to],
+            '--title',
+            title,
+            ...after.flatMap((dep) => ['--after', dep]),
+            prompt,
+        );
+        const waits = after.length > 0 ? ` --after ${after.map(shortId).join(' --after ')}` : '';
+        step('Bash', `"$VOLTRAN_TASK" delegate --to ${shortId(agents[to])}${waits} --title "${title}"`, id);
+        return id;
+    };
+    const map = delegate(
+        'claude',
+        'Map where webhooks get parked',
+        'Find every code path that parks a webhook in webhook_dead_letters and say what each one stores. Read only, change nothing.',
+    );
+    const store = delegate(
+        'codex',
+        'Dead-letter store: list and mark',
+        'Add ListParked(since, limit) and MarkReplayed(id) to DeadLetterStore in internal/store, with a migration for a replayed_at column. Keep go test ./internal/store/... green.',
+    );
+    const command = delegate(
+        'opencode',
+        'replay-webhooks command',
+        'Add the `checkout replay-webhooks` subcommand: --since (default 24h) and --dry-run, list parked events with ListParked, send each through webhooks.Handler and MarkReplayed the ones that return 2xx.',
+        [map, store],
+    );
+    delegate(
+        'codex',
+        'Table tests for replay',
+        'Write table tests for replay-webhooks: an event that replays, one that fails again, --dry-run, and --since filtering.',
+        [command],
+    );
+    delegate(
+        'claude',
+        'Review the replay diff',
+        'Review the replay-webhooks command for double replays, a missing idempotency check and anything that logs a payload.',
+        [command],
+    );
+    turn.working = 'Waiting on the replay command and its tests';
+    draw();
+}
+
+async function crewPrompt(text) {
+    const prompt = asked(text);
+    const turn = { prompt, tools: [], reply: null, working: 'Working' };
+    crewTurns.push(turn);
+    crewHook('prompt', { text: prompt });
+    draw();
+    if (scene === 'lead') {
+        await lead(turn);
+        return;
+    }
+    const work = crewWork(text);
+    if (!work) return;
+    turn.working = work.working ?? 'Working';
+    for (const [name, argText, result] of work.tools) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        crewHook('tool', { text: name });
+        turn.tools.push([name, argText, result]);
+        draw();
+    }
+    if (work.seconds) {
+        await new Promise((resolve) => setTimeout(resolve, work.seconds * 1000));
+        turn.reply = work.reply;
+        draw();
+        crewHook('stop', { text: work.reply });
+    }
+}
+
+let typed = '';
+function crewInput(data) {
+    const text = data.toString('utf8');
+    if (text === '\r') {
+        const prompt = typed.trim();
+        typed = '';
+        if (prompt) crewPrompt(prompt);
+        return;
+    }
+    typed += text;
+}
+
+function crewLines() {
+    const w = cols();
+    const spinner = ['◐', '◓', '◑', '◒'][Math.floor(Date.now() / 250) % 4];
+    if (kind === 'claude') {
+        const out = [...claudeHeader(scene === 'lead' ? 'Opus 5.5' : 'Sonnet 5.5')];
+        for (const turn of crewTurns) {
+            out.push(...userPrompt(turn.prompt));
+            for (const [name, argText, result] of turn.tools) out.push(...tool(name, argText, [result]));
+            out.push(
+                ...(turn.reply
+                    ? said(turn.reply)
+                    : [`${orange('✽')} ${orange(`${turn.working}…`)} ${grey('(esc to interrupt)')}`, '']),
+            );
+        }
+        return [...out, ...inputBox(grey('? for shortcuts'))];
+    }
+    if (kind === 'codex') {
+        const box = Math.min(w, 60);
+        const out = [
+            `╭${'─'.repeat(box - 2)}╮`,
+            `│ ${pad(`${bold('>_ OpenAI Codex')} ${grey('(v0.58.0)')}`, box - 4)} │`,
+            `│ ${pad(`${grey('directory:')} ${tilde}`, box - 4)} │`,
+            `╰${'─'.repeat(box - 2)}╯`,
+            '',
+        ];
+        for (const turn of crewTurns) {
+            out.push(
+                ...wrap(turn.prompt, w - 2).map((line, i) => (i === 0 ? `${bold('›')} ${line}` : `  ${line}`)),
+                '',
+            );
+            for (const [name, argText, result] of turn.tools) {
+                out.push(
+                    `${bold('•')} ${bold(name === 'Bash' ? 'Ran' : name === 'Write' ? 'Added' : 'Edited')} ${argText}`,
+                );
+                out.push(`  ${grey('└')} ${result}`, '');
+            }
+            out.push(
+                ...(turn.reply
+                    ? [...wrap(turn.reply, w - 2).map((l) => `  ${l}`), '']
+                    : [`${spinner} ${bold('Working')}`]),
+            );
+        }
+        return [...out, '', `${grey('›')} ${grey('Ask Codex to do anything')}`];
+    }
+    const accent = rgb(157, 124, 216);
+    const out = [''];
+    for (const turn of crewTurns) {
+        out.push(...wrap(turn.prompt, w - 6).map((l) => `  ${accent('┃')} ${l}`), '');
+        for (const [name, argText] of turn.tools) {
+            out.push(`  ${grey(name === 'Read' ? '→' : '←')} ${name} ${grey(argText)}`);
+        }
+        out.push(
+            '',
+            ...(turn.reply
+                ? wrap(turn.reply, w - 4).map((l) => `  ${l}`)
+                : [`  ${accent(spinner)} ${grey(`${turn.working}…`)}`]),
+            '',
+        );
+    }
+    return [...out, `  ${grey('Build')}  ${accent('Claude Sonnet 5.5')} ${grey('Anthropic')}`];
+}
+
 function draw() {
     let lines;
-    if (kind === 'claude') lines = SCENES[scene]?.lines() ?? claudeHeader('Opus 5.5');
+    if (crew) lines = crewLines();
+    else if (kind === 'claude') lines = SCENES[scene]?.lines() ?? claudeHeader('Opus 5.5');
     else if (kind === 'opencode') lines = opencodeLines();
     else lines = codexLines();
     const w = cols();
     let out = `${E}?25l${E}H${E}2J${E}3J`;
     out += lines.map((l) => fit(l, w)).join('\r\n');
-    if (kind === 'codex') {
+    if (kind === 'codex' && !crew) {
         out += `\r\n${codexFooter()}\r\n\r\n${grey('›')} ${grey('Ask Codex to do anything')}\r\n\r\n${grey('  ⏎ send   ⌃T transcript   59% context left')}`;
     }
     process.stdout.write(out);
@@ -532,11 +834,18 @@ process.stdout.write(`${E}?25l`);
 process.on('SIGWINCH', draw);
 process.stdin.setRawMode?.(true);
 process.stdin.resume();
-process.stdin.on('data', () => {});
+process.stdin.on('data', crew ? crewInput : () => {});
 
 setTimeout(() => {
     draw();
-    if (kind === 'claude') {
+    if (crew) {
+        const sessionId = argValue('--session-id') ?? argValue('--resume') ?? randomUUID();
+        const transcript = join(DEMO, 'claude-projects', scene, `${sessionId}.jsonl`);
+        mkdirSync(dirname(transcript), { recursive: true });
+        appendFileSync(transcript, '');
+        crewBase = { session_id: sessionId, transcript_path: transcript, cwd };
+        crewHook('start');
+    } else if (kind === 'claude') {
         const sessionId = argValue('--session-id') ?? argValue('--resume') ?? randomUUID();
         const dir = join(DEMO, 'claude-projects', scene);
         mkdirSync(dir, { recursive: true });
@@ -547,7 +856,11 @@ setTimeout(() => {
     } else if (kind === 'opencode') {
         opencodeHook('Ready', {});
         opencodeHook('PromptSubmit', { prompt: 'Move app/settings/billing from the pages router to the App Router' });
-        opencodeHook('Permission', { request_id: 'per_7Kq2', action: 'bash', resources: ['pnpm vitest run app/settings --reporter=dot'] });
+        opencodeHook('Permission', {
+            request_id: 'per_7Kq2',
+            action: 'bash',
+            resources: ['pnpm vitest run app/settings --reporter=dot'],
+        });
     } else if (kind === 'codex') {
         setTimeout(
             () =>

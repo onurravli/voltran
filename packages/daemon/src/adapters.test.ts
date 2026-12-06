@@ -10,11 +10,14 @@ import {
     claudeHookSettings,
     CODEX_HOOK_EVENTS,
     codexHookArgs,
+    codexArgsProblem,
     NOTES_HOOK,
+    type NotesPaths,
     OPENCODE_PLUGIN,
     opencodeArgsProblem,
     opencodeConfigContent,
     splitArgs,
+    TASKS_GUIDE,
     STATUS_LINE,
     voltranSessionId,
 } from './adapters.ts';
@@ -78,6 +81,8 @@ describe('claude adapter', () => {
             baseEnv,
             notesFile: null,
             notesGuide: null,
+            projectNotesFile: null,
+            projectNotesGuide: null,
         });
     const settings = expect.stringMatching(/^\{"hooks":/);
 
@@ -124,12 +129,60 @@ describe('claude adapter', () => {
 });
 
 describe('codex adapter', () => {
+    it('passes options and resumes only a validated, recorded session', () => {
+        const launch = (agentSessionId: string | null, agentResumable: boolean) =>
+            adapterFor('codex').launch({
+                pane: {
+                    id: 'p',
+                    sessionId: 's',
+                    adapter: 'codex',
+                    title: 'Codex',
+                    command: '--model "a b" -c model_reasoning_effort="high"',
+                    cwd: '/tmp',
+                    agentSessionId,
+                    agentResumable,
+                    ended: false,
+                    createdAt: 0,
+                },
+                shell: '/bin/sh',
+                subagentRunning: false,
+                baseEnv: {},
+                notesFile: null,
+                notesGuide: null,
+                projectNotesFile: null,
+                projectNotesGuide: null,
+            }).args;
+        const id = '019aaaab-1234-7890-abcd-123456789abc';
+        const options = ['--model', 'a b', '-c', 'model_reasoning_effort=high'];
+        expect(launch(id, true)).toEqual([...codexHookArgs(), 'resume', id, ...options]);
+        expect(launch(id, false)).toEqual([...codexHookArgs(), ...options]);
+        expect(launch('--last', true)).toEqual([...codexHookArgs(), ...options]);
+        expect(launch(null, true)).toEqual([...codexHookArgs(), ...options]);
+    });
+
+    it('validates options without allowing session, directory or hook overrides', () => {
+        expect(codexArgsProblem('--model "a b" --sandbox workspace-write -c model_reasoning_effort="high"')).toBeNull();
+        expect(codexArgsProblem('-mfoo --search --add-dir /tmp')).toBeNull();
+        for (const args of ['resume --last', 'exec hello', '--model foo resume', '-- hello', '--model "oops']) {
+            expect(codexArgsProblem(args)).not.toBeNull();
+        }
+        for (const args of ['--cd=/tmp', '-C/tmp', '--worktree', '--remote ws://localhost', '--cloud', '--last']) {
+            expect(codexArgsProblem(args)).toContain('is set by Voltran');
+        }
+        expect(codexArgsProblem('-c hooks.Stop=[]')).toBe('hooks are set by Voltran');
+        expect(codexArgsProblem('--config=hooks=[]')).toBe('hooks are set by Voltran');
+        expect(codexArgsProblem('-chooks.Stop=[]')).toBe('hooks are set by Voltran');
+        expect(codexArgsProblem('--model')).toBe('--model needs a value');
+    });
+
     it('adds the same hook command for every pane, one -c override per event', () => {
         const args = codexHookArgs();
         expect(args).toHaveLength(CODEX_HOOK_EVENTS.length * 2);
         CODEX_HOOK_EVENTS.forEach((event, index) => {
             expect(args[index * 2]).toBe('-c');
-            const match = /^hooks\.(\w+)=\[\{hooks=\[\{type="command",command=("(?:[^"\\]|\\.)*")\}\]\}\]$/.exec(args[index * 2 + 1]);
+            const match = /^hooks\.(\w+)=\[\{hooks=\[\{type="command",command=("(?:[^"\\]|\\.)*")\}\]\}\]$/.exec(
+                args[index * 2 + 1],
+            );
             expect(match?.[1]).toBe(event);
             const command = JSON.parse(match?.[2] ?? '""') as string;
             expect(command).toContain(`"$VOLTRAN_URL/api/hooks/$VOLTRAN_PANE_ID/${event}"`);
@@ -152,9 +205,13 @@ describe('opencodeArgsProblem', () => {
         expect(opencodeArgsProblem('-s ses_1')).toBe('-s is set by Voltran');
         expect(opencodeArgsProblem('--server=http://x')).toBe('--server is set by Voltran');
         expect(opencodeArgsProblem('mini --standalone')).toBe('--standalone is set by Voltran');
-        expect(opencodeArgsProblem('run hello')).toBe("opencode run does not open OpenCode's interface; run it as a command instead");
+        expect(opencodeArgsProblem('run hello')).toBe(
+            "opencode run does not open OpenCode's interface; run it as a command instead",
+        );
         expect(opencodeArgsProblem('.')).toBe("OpenCode starts in the session's folder; leave out .");
-        expect(opencodeArgsProblem('../other --model x')).toBe("OpenCode starts in the session's folder; leave out ../other");
+        expect(opencodeArgsProblem('../other --model x')).toBe(
+            "OpenCode starts in the session's folder; leave out ../other",
+        );
         expect(opencodeArgsProblem(`--model 'a`)).toBe('the OpenCode arguments have an unterminated quote');
     });
 });
@@ -173,7 +230,12 @@ describe('opencode adapter', () => {
         createdAt: 0,
         ...overrides,
     });
-    const launch = (overrides: Partial<Pane>, baseEnv: NodeJS.ProcessEnv = {}, notesFile: string | null = null) =>
+    const launch = (
+        overrides: Partial<Pane>,
+        baseEnv: NodeJS.ProcessEnv = {},
+        notesFile: string | null = null,
+        projectNotesFile: string | null = null,
+    ) =>
         adapterFor('opencode').launch({
             pane: pane(overrides),
             shell: '/bin/zsh',
@@ -181,29 +243,75 @@ describe('opencode adapter', () => {
             baseEnv,
             notesFile,
             notesGuide: '/n/GUIDE.md',
+            projectNotesFile,
+            projectNotesGuide: '/pn/GUIDE.md',
         });
 
     it('runs its own server on the pane session, with the arguments after the ones Voltran sets', () => {
         expect(launch({}).args).toEqual(['--standalone', '--session', 'ses_abc']);
-        expect(launch({ command: `--model 'a b'` }).args).toEqual(['--standalone', '--session', 'ses_abc', '--model', 'a b']);
-        expect(launch({ command: 'mini --replay' }).args).toEqual(['mini', '--standalone', '--session', 'ses_abc', '--replay']);
+        expect(launch({ command: `--model 'a b'` }).args).toEqual([
+            '--standalone',
+            '--session',
+            'ses_abc',
+            '--model',
+            'a b',
+        ]);
+        expect(launch({ command: 'mini --replay' }).args).toEqual([
+            'mini',
+            '--standalone',
+            '--session',
+            'ses_abc',
+            '--replay',
+        ]);
     });
 
     it('adds the Voltran plugin to the configuration it passes', () => {
-        expect(JSON.parse(launch({}).env?.OPENCODE_CONFIG_CONTENT ?? '')).toEqual({ plugins: [OPENCODE_PLUGIN] });
+        expect(JSON.parse(launch({}).env?.OPENCODE_CONFIG_CONTENT ?? '')).toEqual({
+            plugins: [OPENCODE_PLUGIN],
+            instructions: [TASKS_GUIDE],
+        });
     });
 
     it("gives OpenCode the notes guide and the pane's notes as instructions, after the user's own", () => {
         const config = JSON.parse(
-            launch({}, { OPENCODE_CONFIG_CONTENT: '{"instructions":["mine.md"]}' }, '/n/p/notes.md').env?.OPENCODE_CONFIG_CONTENT ?? '',
+            launch({}, { OPENCODE_CONFIG_CONTENT: '{"instructions":["mine.md"]}' }, '/n/p/notes.md').env
+                ?.OPENCODE_CONFIG_CONTENT ?? '',
         );
-        expect(config).toEqual({ instructions: ['mine.md', '/n/GUIDE.md', '/n/p/notes.md'], plugins: [OPENCODE_PLUGIN] });
+        expect(config).toEqual({
+            instructions: ['mine.md', '/n/GUIDE.md', '/n/p/notes.md', TASKS_GUIDE],
+            plugins: [OPENCODE_PLUGIN],
+        });
+    });
+
+    it("adds the project's notes and their guide after the pane's", () => {
+        const config = JSON.parse(launch({}, {}, '/n/p/notes.md', '/pn/q/notes.md').env?.OPENCODE_CONFIG_CONTENT ?? '');
+        expect(config.instructions).toEqual([
+            '/n/GUIDE.md',
+            '/n/p/notes.md',
+            '/pn/GUIDE.md',
+            '/pn/q/notes.md',
+            TASKS_GUIDE,
+        ]);
     });
 });
 
 describe('claudeHookSettings', () => {
-    type Settings = { hooks: Record<string, { matcher?: string; hooks: { command: string }[] }[]>; permissions?: { allow: string[] } };
-    const notesOf = (pane: string) => ({ file: `/home/o'b/.voltran/notes/${pane}/notes.md`, guide: "/home/o'b/.voltran/notes/GUIDE.md" });
+    type Settings = {
+        hooks: Record<string, { matcher?: string; hooks: { command: string }[] }[]>;
+        permissions?: { allow: string[] };
+    };
+    const notesOf = (pane: string): NotesPaths[] => [
+        {
+            scope: 'pane',
+            file: `/home/o'b/.voltran/notes/${pane}/notes.md`,
+            guide: "/home/o'b/.voltran/notes/GUIDE.md",
+        },
+    ];
+    const projectNotes: NotesPaths = {
+        scope: 'project',
+        file: '/h/.voltran/project-notes/project-1/notes.md',
+        guide: '/h/.voltran/project-notes/GUIDE.md',
+    };
     const settings = claudeHookSettings(notesOf('pane-1')) as Settings;
 
     it('adds the notes hooks after the status reports, quoting their paths', () => {
@@ -211,12 +319,13 @@ describe('claudeHookSettings', () => {
         const guide = `'/home/o'\\''b/.voltran/notes/GUIDE.md'`;
         expect(settings.hooks.SessionStart.map((entry) => entry.hooks[0].command)).toEqual([
             expect.stringContaining('/api/hooks/$VOLTRAN_PANE_ID/SessionStart'),
-            `sh ${hook} session-start ${guide}; exit 0`,
+            `sh ${hook} session-start pane ${guide}; exit 0`,
+            `cat '${TASKS_GUIDE.replace(/'/g, `'\\''`)}'; exit 0`,
         ]);
-        expect(settings.hooks.UserPromptSubmit[1].hooks[0].command).toBe(`sh ${hook} prompt ${guide}; exit 0`);
+        expect(settings.hooks.UserPromptSubmit[1].hooks[0].command).toBe(`sh ${hook} prompt pane ${guide}; exit 0`);
         expect(settings.hooks.PreToolUse[1]).toMatchObject({
             matcher: 'Edit|Write',
-            hooks: [{ command: `sh ${hook} pre-tool-use ${guide}; exit 0` }],
+            hooks: [{ command: `sh ${hook} pre-tool-use pane ${guide}; exit 0` }],
         });
         expect(settings.hooks.Stop).toHaveLength(1);
     });
@@ -239,10 +348,34 @@ describe('claudeHookSettings', () => {
         ]);
     });
 
+    it("runs one notes hook per scope and opens the project's notes folder too", () => {
+        const both = claudeHookSettings([...notesOf('pane-1'), projectNotes]) as Settings;
+        const hook = `'${NOTES_HOOK.replace(/'/g, `'\\''`)}'`;
+        for (const [event, mode] of [
+            ['SessionStart', 'session-start'],
+            ['UserPromptSubmit', 'prompt'],
+            ['PreToolUse', 'pre-tool-use'],
+        ]) {
+            expect(both.hooks[event][1].hooks.map((entry) => entry.command)).toEqual([
+                expect.stringContaining(`${mode} pane `),
+                `sh ${hook} ${mode} project '/h/.voltran/project-notes/GUIDE.md'; exit 0`,
+            ]);
+        }
+        expect(both.permissions?.allow).toEqual([
+            "Read(//home/o'b/.voltran/notes/pane-1/**)",
+            "Edit(//home/o'b/.voltran/notes/pane-1/**)",
+            'Read(//h/.voltran/project-notes/project-1/**)',
+            'Edit(//h/.voltran/project-notes/project-1/**)',
+        ]);
+    });
+
     it('leaves out the notes hooks and permissions when the pane has no notes', () => {
-        const bare = claudeHookSettings(null) as Settings;
+        const bare = claudeHookSettings([]) as Settings;
         expect(bare.permissions).toBeUndefined();
-        expect(bare.hooks.SessionStart).toHaveLength(1);
+        expect(bare.hooks.SessionStart.map((entry) => entry.hooks[0].command)).toEqual([
+            expect.stringContaining('/api/hooks/$VOLTRAN_PANE_ID/SessionStart'),
+            expect.stringContaining('tasks-guide.md'),
+        ]);
     });
 });
 
@@ -264,8 +397,12 @@ describe('opencodeConfigContent', () => {
     });
 
     it('ignores a value that is not a JSON object', () => {
-        expect(JSON.parse(opencodeConfigContent('nope'))).toEqual({ plugins: [OPENCODE_PLUGIN] });
-        expect(JSON.parse(opencodeConfigContent('[1]'))).toEqual({ plugins: [OPENCODE_PLUGIN] });
+        expect(JSON.parse(opencodeConfigContent('nope'))).toEqual({
+            plugins: [OPENCODE_PLUGIN],
+        });
+        expect(JSON.parse(opencodeConfigContent('[1]'))).toEqual({
+            plugins: [OPENCODE_PLUGIN],
+        });
     });
 });
 

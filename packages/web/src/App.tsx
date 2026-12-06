@@ -4,7 +4,9 @@ import { syncAttentionBadge } from './notify.ts';
 import { installShortcuts } from './shortcuts.ts';
 import { selectedWorkspace, useUi } from './store.ts';
 import { disposeNotesExcept, flushNotesOnExit } from './notes.ts';
+import { disposeEditorsExcept } from './editor-session.ts';
 import { disposeTerminalsExcept } from './terminals.ts';
+import { AgentsView } from './components/AgentsView.tsx';
 import { ChangesView } from './components/ChangesView.tsx';
 import { Dialogs, PaneMenu, ToastView } from './components/Dialogs.tsx';
 import { FolderIcon, VoltranMark } from './components/Icons.tsx';
@@ -24,7 +26,11 @@ function Welcome() {
                 <>
                     <h1 className="welcome__title">Pick a session, or start one</h1>
                     <p className="welcome__body">A session groups the agents and terminals for one piece of work.</p>
-                    <button type="button" className="button button--primary" onClick={() => openDialog({ kind: 'session' })}>
+                    <button
+                        type="button"
+                        className="button button--primary"
+                        onClick={() => openDialog({ kind: 'session' })}
+                    >
                         Start a session
                     </button>
                 </>
@@ -32,10 +38,14 @@ function Welcome() {
                 <>
                     <h1 className="welcome__title">Bring your agents into one place</h1>
                     <p className="welcome__body">
-                        Add a folder you work in. Each session there gets its own agents and terminals, and Voltran tells you which one is
-                        waiting on you.
+                        Add a folder you work in. Each session there gets its own agents and terminals, and Voltran
+                        tells you which one is waiting on you.
                     </p>
-                    <button type="button" className="button button--primary" onClick={() => openDialog({ kind: 'project' })}>
+                    <button
+                        type="button"
+                        className="button button--primary"
+                        onClick={() => openDialog({ kind: 'project' })}
+                    >
                         <FolderIcon size={14} /> Add a project
                     </button>
                 </>
@@ -62,9 +72,11 @@ export function App() {
     const selectedSessionId = useUi((state) => state.selectedSessionId);
     const sidebarHidden = useUi((state) => state.sidebarHidden);
     const sidebarWidth = useUi((state) => state.sidebarWidth);
+    const notesWidth = useUi((state) => state.notesWidth);
     const sidebarRight = useUi((state) => state.sidebarPosition === 'right');
     const zen = useUi((state) => state.zen);
     const changesSessionId = useUi((state) => state.changesSessionId);
+    const agentsOpen = useUi((state) => state.agents?.open ?? false);
     const workspace = useUi(selectedWorkspace);
     const session = app?.sessions.find((entry) => entry.id === selectedSessionId);
     const showing = Boolean(workspace || session);
@@ -87,7 +99,9 @@ export function App() {
         if (app) {
             const live = new Set(app.panes.map((pane) => pane.id));
             disposeTerminalsExcept(live);
-            disposeNotesExcept(live);
+            disposeEditorsExcept(live);
+            disposeNotesExcept('pane', live);
+            disposeNotesExcept('project', new Set(app.projects.map((project) => project.id)));
         }
     }, [app]);
 
@@ -98,7 +112,12 @@ export function App() {
     return (
         <div
             className={`app${hideSidebar ? ' app--no-sidebar' : ''}${zen && showing ? ' app--zen' : ''}${sidebarRight ? ' app--sidebar-right' : ''}`}
-            style={{ '--sidebar-width': `${sidebarWidth}px` } as React.CSSProperties}
+            style={
+                {
+                    '--sidebar-width': `${sidebarWidth}px`,
+                    '--notes-preferred': `${notesWidth}px`,
+                } as React.CSSProperties
+            }
         >
             <Sidebar />
             <main className="main">
@@ -112,6 +131,7 @@ export function App() {
                     <Welcome />
                 )}
                 {changesSessionId ? <ChangesView key={changesSessionId} sessionId={changesSessionId} /> : null}
+                {agentsOpen && app ? <AgentsView /> : null}
             </main>
             <Dialogs />
             <PaneMenu />

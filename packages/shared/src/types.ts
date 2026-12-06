@@ -1,6 +1,18 @@
 import type { SettingsState } from './settings.ts';
+import type { Task } from './tasks.ts';
 
-export type AdapterId = 'claude' | 'opencode' | 'codex' | 'antigravity' | 'shell' | 'command' | 'subagent' | 'preview' | 'changes';
+export type AdapterId =
+    | 'claude'
+    | 'opencode'
+    | 'codex'
+    | 'antigravity'
+    | 'shell'
+    | 'command'
+    | 'subagent'
+    | 'preview'
+    | 'changes'
+    | 'editor'
+    | 'tasks';
 
 export type PaneKind = 'agent' | 'shell' | 'process' | 'page';
 
@@ -83,6 +95,8 @@ export interface ChangedFile {
 
 export interface SessionChanges {
     root: string;
+    // Where the session's folder is inside the repository, such as `packages/web/`; empty at its root.
+    prefix: string;
     files: ChangedFile[];
     truncated: boolean;
 }
@@ -94,6 +108,86 @@ export interface FileContents {
     modified: string | null;
     binary: boolean;
     tooLarge: boolean;
+}
+
+export type FileEntryKind = 'file' | 'dir' | 'other';
+
+export interface FileEntry {
+    name: string;
+    kind: FileEntryKind;
+    link: boolean;
+    ignored: boolean;
+}
+
+export interface DirListing {
+    entries: FileEntry[];
+    truncated: boolean;
+}
+
+export interface FileTree {
+    root: string;
+    dirs: Record<string, DirListing | { error: string }>;
+}
+
+export interface ProjectFileList {
+    files: string[];
+    truncated: boolean;
+}
+
+export interface SearchQuery {
+    text: string;
+    caseSensitive: boolean;
+    wholeWord: boolean;
+    regex: boolean;
+}
+
+// One match in a file. `line` and `column` count from 1 and `column`/`length` in UTF-16 units, as the
+// editor does; `preview` is a clipped copy of the line that holds the match at `previewStart`.
+export interface SearchMatch {
+    line: number;
+    column: number;
+    length: number;
+    preview: string;
+    previewStart: number;
+}
+
+export interface SearchFile {
+    path: string;
+    matches: SearchMatch[];
+}
+
+export interface SearchResult {
+    files: SearchFile[];
+    matches: number;
+    searched: number;
+    // Why the search stopped before it went through every file, if it did.
+    truncated: 'matches' | 'time' | 'files' | null;
+}
+
+// A file opened for editing. `version` names the bytes it was read from; a client that already
+// has that version gets `unchanged` and no text.
+export interface EditorFile {
+    path: string;
+    version: string;
+    text: string | null;
+    binary: boolean;
+    tooLarge: boolean;
+    unchanged: boolean;
+}
+
+export interface SavedFile {
+    path: string;
+    version: string;
+}
+
+export type FileAction =
+    | { action: 'create'; path: string; kind: 'file' | 'dir' }
+    | { action: 'rename'; from: string; to: string }
+    | { action: 'trash'; path: string }
+    | { action: 'delete'; path: string };
+
+export interface FileActionResult {
+    trashed: boolean;
 }
 
 export interface Workspace {
@@ -175,6 +269,7 @@ export interface SlashCommand {
 }
 
 export interface PaneRuntimeState {
+    hookStatus?: 'pending' | 'connected';
     status: PaneStatus;
     statusAt: number;
     detail: string | null;
@@ -185,6 +280,9 @@ export interface PaneRuntimeState {
 }
 
 export type NotesAuthor = 'user' | 'agent';
+
+// A pane's own notes, or the notes every session of a project shares.
+export type NotesScope = 'pane' | 'project';
 
 export interface NotesMeta {
     size: number;
@@ -200,6 +298,8 @@ export interface PaneNotes {
 }
 
 export type PaneView = Pane & PaneRuntimeState & { notes: NotesMeta };
+
+export type ProjectView = Project & { notes: NotesMeta };
 
 export interface AdapterInfo {
     id: AdapterId;
@@ -222,14 +322,16 @@ export interface Usage {
 }
 
 export interface AppState {
-    projects: Project[];
+    projects: ProjectView[];
     sessions: Session[];
     panes: PaneView[];
     workspaces: Workspace[];
+    tasks: Task[];
     git: Record<string, GitStatus>;
     adapters: AdapterInfo[];
     usage: Usage | null;
     push: PushState;
+    update: UpdateNotice | null;
 }
 
 // What a window may know about paired phones: never the push endpoint or its keys.
@@ -250,6 +352,14 @@ export interface PushState {
     devices: PushDeviceView[];
     pairing: PushPairingView | null;
     canPair: boolean;
+}
+
+// A newer release of Voltran on npm than the one running, which the daemon checks for once a day.
+export interface UpdateNotice {
+    current: string;
+    latest: string;
+    // How this copy updates: through the package manager that installed it.
+    command: string;
 }
 
 export interface PaneSpec {
@@ -345,7 +455,7 @@ export type ServerEvent =
     | { type: 'state'; state: AppState }
     | ({ type: 'settings' } & SettingsState)
     | ({ type: 'version' } & VersionInfo)
-    | ({ type: 'notes'; paneId: string; by: NotesAuthor; holder: string | null } & PaneNotes)
+    | ({ type: 'notes'; scope: NotesScope; id: string; by: NotesAuthor; holder: string | null } & PaneNotes)
     | { type: 'reveal'; sessionId: string }
     | {
           type: 'attention';

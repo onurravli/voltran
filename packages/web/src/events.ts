@@ -74,9 +74,12 @@ export function connectEvents(): () => void {
                 return;
             }
             if (event.type === 'settings') {
-                useUi
-                    .getState()
-                    .applySettings({ settings: event.settings, problems: event.problems, exists: event.exists, path: event.path });
+                useUi.getState().applySettings({
+                    settings: event.settings,
+                    problems: event.problems,
+                    exists: event.exists,
+                    path: event.path,
+                });
             } else if (event.type === 'state') {
                 useUi.getState().setApp(event.state);
             } else if (event.type === 'version') {
@@ -86,7 +89,12 @@ export function connectEvents(): () => void {
             } else if (event.type === 'attention') {
                 notifyAttention(event);
             } else if (event.type === 'notes') {
-                applyNotesEvent(event.paneId, { content: event.content, version: event.version }, event.holder);
+                applyNotesEvent(
+                    event.scope,
+                    event.id,
+                    { content: event.content, version: event.version },
+                    event.holder,
+                );
             }
         };
         current.onclose = () => {

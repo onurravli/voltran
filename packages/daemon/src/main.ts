@@ -4,7 +4,15 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describeAdapters, resolveShellPath } from './adapters.ts';
 import { startDaemonProcess } from './cli.ts';
-import { ensureHome, loadConfig, privateFile, readOrCreateToken, voltranVersion, type Config } from './config.ts';
+import {
+    REPO_ROOT,
+    ensureHome,
+    loadConfig,
+    privateFile,
+    readOrCreateToken,
+    voltranVersion,
+    type Config,
+} from './config.ts';
 import { diagnose } from './doctor.ts';
 import { Hub } from './hub.ts';
 import { Guard } from './security.ts';
@@ -12,6 +20,7 @@ import type { GitRunner } from './git.ts';
 import { createVoltranServer, openInEditor } from './server.ts';
 import { SettingsFile } from './settings.ts';
 import { Store } from './store.ts';
+import { UpdateChecker, skipReason, upgradeCommand, type Fetch } from './updates.ts';
 import { VersionWatch } from './version.ts';
 
 export interface DaemonOptions {
@@ -21,6 +30,7 @@ export interface DaemonOptions {
     onShutdown?: (restart: boolean) => void;
     openFile?: (path: string) => void;
     gitRunner?: GitRunner;
+    fetch?: Fetch;
 }
 
 export interface Daemon {
@@ -59,6 +69,7 @@ export function buildDaemon(config: Config, options: DaemonOptions): Daemon {
         adapters: describeAdapters(options.path),
         scrollbackDir: config.scrollbackDir,
         notesDir: config.notesDir,
+        projectNotesDir: config.projectNotesDir,
         attachmentsDir: config.attachmentsDir,
         worktreesDir: config.worktreesDir,
         hooksDir: config.hooksDir,
@@ -73,8 +84,27 @@ export function buildDaemon(config: Config, options: DaemonOptions): Daemon {
         pushIcon: join(config.webDist, 'icon-192.png'),
     });
     const guard = new Guard(config, token);
-    const settings = new SettingsFile(config.settingsFile, (state) => hub.publish({ type: 'settings', ...state }));
+    const settings = new SettingsFile(config.settingsFile, (state) => {
+        hub.publish({ type: 'settings', ...state });
+        updates.settingsChanged();
+    });
+    const updates = new UpdateChecker({
+        cacheFile: join(config.home, 'update.json'),
+        current: voltranVersion(),
+        skip: () =>
+            skipReason({
+                dev: config.dev,
+                repoRoot: REPO_ROOT,
+                env: options.baseEnv,
+                setting: settings.state().settings.updates.check,
+            }),
+        command: upgradeCommand(REPO_ROOT),
+        onChange: () => hub.setUpdate(updates.notice()),
+        fetch: options.fetch,
+    });
     settings.watch();
+    hub.setUpdate(updates.notice());
+    updates.start();
 
     // Remembers how many windows were open so the next `voltran up` can wait for them to reconnect
     // instead of opening another one.
@@ -93,6 +123,7 @@ export function buildDaemon(config: Config, options: DaemonOptions): Daemon {
             // only a hint for the next start
         }
         settings.close();
+        updates.stop();
         try {
             await hub.shutdown();
         } finally {
@@ -124,7 +155,14 @@ export function buildDaemon(config: Config, options: DaemonOptions): Daemon {
         onShutdown: shutdown,
         onRestart: restart,
         diagnose: () =>
-            diagnose({ config, shell: options.shell, path: options.path, daemon: { pid: process.pid, version: voltranVersion() } }),
+            diagnose({
+                config,
+                shell: options.shell,
+                path: options.path,
+                daemon: { pid: process.pid, version: voltranVersion() },
+                env: options.baseEnv,
+                fetch: options.fetch,
+            }),
     });
     return { config, token, hub, server, shutdown };
 }
@@ -149,7 +187,9 @@ export async function startDaemon(): Promise<void> {
 
     daemon.server.on('error', (error: NodeJS.ErrnoException) => {
         if (error.code === 'EADDRINUSE') {
-            console.error(`[voltran] port ${config.port} is already in use. Is Voltran already running? Try \`voltran status\`.`);
+            console.error(
+                `[voltran] port ${config.port} is already in use. Is Voltran already running? Try \`voltran status\`.`,
+            );
         } else {
             console.error('[voltran] server error:', error);
         }
@@ -166,7 +206,8 @@ export async function startDaemon(): Promise<void> {
     process.on('SIGHUP', daemon.shutdown);
 }
 
-const invokedDirectly = process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+const invokedDirectly =
+    process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
 
 if (invokedDirectly) {
     startDaemon().catch((error: unknown) => {

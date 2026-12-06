@@ -24,7 +24,8 @@ const SUBSCRIPTION = {
         auth: 'BTBZMqHH6r4Tts7J_aSIgg',
     },
 };
-const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148';
+const IPHONE =
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148';
 
 interface Reply {
     status: number;
@@ -115,7 +116,9 @@ describe('makeCertificates', () => {
         );
         expect(after).toEqual(before);
 
-        const text = execFileSync('openssl', ['x509', '-inform', 'DER', '-noout', '-text'], { input: certificates.caDer }).toString();
+        const text = execFileSync('openssl', ['x509', '-inform', 'DER', '-noout', '-text'], {
+            input: certificates.caDer,
+        }).toString();
         expect(text).toMatch(/Name Constraints: critical/);
         expect(text).toMatch(/DNS:studio\.local/);
         expect(text).toMatch(/IP:192\.168\.1\.20\/255\.255\.255\.255/);
@@ -170,9 +173,10 @@ describe('Pairing', () => {
         expect(paired.map((device) => device.name)).toEqual(['iPhone']);
         expect(devices.list()[0].subscription.endpoint).toBe(SUBSCRIPTION.endpoint);
 
-        expect((await fetchPairing(port, ca, `/subscribe/${code}`, { method: 'POST', body: JSON.stringify(SUBSCRIPTION) })).status).toBe(
-            404,
-        );
+        expect(
+            (await fetchPairing(port, ca, `/subscribe/${code}`, { method: 'POST', body: JSON.stringify(SUBSCRIPTION) }))
+                .status,
+        ).toBe(404);
         expect((await fetchPairing(port, ca, `/p/${code}`)).status).toBe(404);
         await new Promise((resolveWait) => setTimeout(resolveWait, 2200));
         expect(pairing.view()).toBeNull();
@@ -247,8 +251,13 @@ describe('Pairing', () => {
         expect(paired).toHaveLength(0);
         add.mockRestore();
         expect(
-            (await fetchPairing(port, ca, `/subscribe/${code}`, { method: 'POST', body: JSON.stringify(SUBSCRIPTION), userAgent: IPHONE }))
-                .status,
+            (
+                await fetchPairing(port, ca, `/subscribe/${code}`, {
+                    method: 'POST',
+                    body: JSON.stringify(SUBSCRIPTION),
+                    userAgent: IPHONE,
+                })
+            ).status,
         ).toBe(200);
         expect(paired).toHaveLength(1);
     });
@@ -262,7 +271,10 @@ describe('Pairing', () => {
         pairing.stop();
         await expect(
             new Promise((resolveConnect, reject) => {
-                request({ host: '127.0.0.1', port: Number(url.port), path: '/', rejectUnauthorized: false }, resolveConnect)
+                request(
+                    { host: '127.0.0.1', port: Number(url.port), path: '/', rejectUnauthorized: false },
+                    resolveConnect,
+                )
                     .on('error', reject)
                     .end();
             }),

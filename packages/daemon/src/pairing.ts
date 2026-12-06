@@ -58,7 +58,9 @@ export function lanNetwork(): PairingNetwork | null {
         if (!/^(en|eth|wl)/.test(name)) {
             continue;
         }
-        const address = addresses?.find((entry) => entry.family === 'IPv4' && !entry.internal && PRIVATE_IPV4.test(entry.address));
+        const address = addresses?.find(
+            (entry) => entry.family === 'IPv4' && !entry.internal && PRIVATE_IPV4.test(entry.address),
+        );
         if (address) {
             const host = hostname().replace(/\.local$/, '');
             return { ip: address.address, dnsName: /^[A-Za-z0-9-]{1,63}$/.test(host) ? `${host}.local` : null };
@@ -154,7 +156,12 @@ export async function makeCertificates(network: PairingNetwork): Promise<Certifi
             file('leaf.crt'),
         );
         const ca = new X509Certificate(readFileSync(file('ca.crt')));
-        return { key: readFileSync(file('leaf.key')), cert: readFileSync(file('leaf.crt')), caDer: ca.raw, fingerprint: ca.fingerprint256 };
+        return {
+            key: readFileSync(file('leaf.key')),
+            cert: readFileSync(file('leaf.crt')),
+            caDer: ca.raw,
+            fingerprint: ca.fingerprint256,
+        };
     } finally {
         rmSync(dir, { recursive: true, force: true });
     }
@@ -239,7 +246,11 @@ $('go').onclick = async () => {
 
 const PAIR_SCRIPT_HASH = `'sha256-${createHash('sha256').update(PAIR_SCRIPT).digest('base64')}'`;
 
-const page = (body: string, extraHead = '', attributes = ''): string => `<!doctype html><html lang="en"><head><meta charset="utf-8">
+const page = (
+    body: string,
+    extraHead = '',
+    attributes = '',
+): string => `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Voltran"><link rel="apple-touch-icon" href="/icon.png">${extraHead}
 <title>Voltran</title><style>${STYLE}</style></head><body${attributes}>${body}</body></html>`;
@@ -349,9 +360,13 @@ export class Pairing {
         const url = `https://${network.ip}:${port}/p/${code}`;
         try {
             mkdirSync(this.options.folder, { recursive: true, mode: 0o700 });
-            writeFileSync(join(this.options.folder, '1 Voltran pairing.mobileconfig'), pairingProfile(certificates.caDer, expiresAt), {
-                mode: 0o600,
-            });
+            writeFileSync(
+                join(this.options.folder, '1 Voltran pairing.mobileconfig'),
+                pairingProfile(certificates.caDer, expiresAt),
+                {
+                    mode: 0o600,
+                },
+            );
             writeFileSync(join(this.options.folder, '2 Open Voltran pairing.webloc'), weblocFile(url), { mode: 0o600 });
         } catch (error) {
             server.close();
@@ -402,7 +417,10 @@ export class Pairing {
     }
 
     private accepts(active: Active, given: string): boolean {
-        const ok = !active.paired && given.length === active.code.length && timingSafeEqual(Buffer.from(given), Buffer.from(active.code));
+        const ok =
+            !active.paired &&
+            given.length === active.code.length &&
+            timingSafeEqual(Buffer.from(given), Buffer.from(active.code));
         if (!ok && ++active.failures >= MAX_FAILURES) {
             setImmediate(() => this.stop());
         }
@@ -450,7 +468,12 @@ export class Pairing {
             reply(200, 'text/javascript; charset=utf-8', SERVICE_WORKER);
         } else if (req.method === 'GET' && path === '/done') {
             reply(200, 'text/html; charset=utf-8', DONE_PAGE);
-        } else if (req.method === 'GET' && path === '/icon.png' && this.options.iconFile && existsSync(this.options.iconFile)) {
+        } else if (
+            req.method === 'GET' &&
+            path === '/icon.png' &&
+            this.options.iconFile &&
+            existsSync(this.options.iconFile)
+        ) {
             reply(200, 'image/png', readFileSync(this.options.iconFile));
         } else if (req.method === 'POST' && accepted(/^\/subscribe\/([\w-]+)$/)) {
             this.subscribe(active, req, (status, text) => reply(status, 'text/plain; charset=utf-8', text));

@@ -7,13 +7,14 @@
 A local control room for running many coding agents and terminals at once. Instead of a dozen
 terminal windows, you get one window with your projects, a session per piece of work, and split
 panes for the agents, shells and dev servers in it. Voltran tells you which agent is waiting on you.
+Everything runs in a browser window.
 
 It works with any folder and any agent CLI. Claude Code gets first-class status through its hooks,
 including the subagents it runs, OpenCode through a plugin Voltran gives it, and Codex through hooks
 you trust once; other agents (Antigravity, anything else) get status from terminal activity.
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="Voltran with a Claude Code session shown as a conversation, next to its subagent, a shell and a webhook listener, split diagonally into the dark and light themes" width="1000">
+  <img src="docs/screenshot.png" alt="Voltran with a Claude Code session shown as a conversation, next to an editor on the file it is changing, a shell and a webhook listener, with the usage limits in the sidebar, split diagonally into the dark and light themes" width="1000">
 </p>
 
 ## Requirements
@@ -59,13 +60,13 @@ is already open, `voltran up` does not open another one.
 |---|---|
 | `voltran up [--browser] [--no-open] [--new]` | Start the daemon if needed and open the UI, unless a Voltran window is already open (`--new` opens another anyway) |
 | `voltran add [path] [--name <name>]` | Register a folder as a project (defaults to the current folder) |
-| `voltran new [path] [--pane <pane>]… [--title <title>] [--worktree <branch>[:<base>]]` | Open a session in a folder (the current one by default), registering it as a project if it is not one yet, and show it in the window. Each `--pane` adds a pane in order: `claude`, `codex`, `opencode`, `antigravity` or `shell`, followed by arguments for that agent, `command` followed by a command to run, `preview` followed by a page on this computer (`localhost:5173`), or `changes` for the git changes of the folder. Without `--pane` the session starts with one Claude Code pane. Prints the session's id; `--no-open` leaves the window alone |
+| `voltran new [path] [--pane <pane>]… [--title <title>] [--worktree <branch>[:<base>]]` | Open a session in a folder (the current one by default), registering it as a project if it is not one yet, and show it in the window. Each `--pane` adds a pane in order: `claude`, `codex`, `opencode`, `antigravity` or `shell`, followed by arguments for that agent, `command` followed by a command to run, `preview` followed by a page on this computer (`localhost:5173`), `changes` for the git changes of the folder, or `editor` for its files. Without `--pane` the session starts with one Claude Code pane. Prints the session's id; `--no-open` leaves the window alone |
 | `voltran status` | Show the daemon and every pane that needs you |
 | `voltran down` | Stop the daemon. Agents resume the next time you open them |
 | `voltran restart` | Restart the daemon so it loads new code, then reconnect the open windows. Takes the same options as `up` |
 | `voltran autostart [on\|off]` | Start the daemon when you log in (a LaunchAgent on macOS, a systemd user service on Linux); with no argument, say whether it does |
 | `voltran signout` | Sign out every window and replace the token. `voltran up` signs this computer in again |
-| `voltran doctor [--report]` | Check the installation: Node, terminals, the daemon, the agents it finds, git and the browser. `--report` opens a bug report with the results filled in |
+| `voltran doctor [--report]` | Check the installation: Node, terminals, the daemon, the agents it finds, git, the browser and whether a newer Voltran is out. `--report` opens a bug report with the results filled in |
 | `voltran version` | Print the installed version (`--version` and `-v` work too) |
 
 ### In the Dock
@@ -111,7 +112,9 @@ Voltran runs the same way on Linux, with these differences:
   but nothing is expanded (`~`, `$VAR`), and Voltran sets `--settings`, `--session-id`, `--resume`
   and `--continue` itself. A command that starts with `opencode`, such as `opencode --auto` or
   `opencode mini --model anthropic/claude-sonnet-4-5`, does the same for OpenCode; Voltran sets
-  `--standalone`, `--server`, `--session`, `--continue` and `--fork` there.
+  `--standalone`, `--server`, `--session`, `--continue` and `--fork` there. Codex commands also open
+  agent panes with options such as `codex --sandbox workspace-write`. Voltran owns their session
+  and working folder; send prompts inside the pane.
 - **Workspace**: a named screen that shows panes from any projects side by side, such as two agents
   from one repository next to the dev server of another. It only points at the panes: they keep
   running in their own sessions and show there too.
@@ -140,6 +143,12 @@ session's pane list or under **Needs you**, offers showing, maximizing, its note
 stopping it, moving it to another session of its project, adding it to a workspace, and closing
 it. Right-click empty space for a new session, project or workspace. The ⋯ menus in the sidebar and
 the session and workspace headers offer the same actions.
+
+⌘-click sessions of one project (Ctrl-click off a Mac) to pick several, or Shift-click to pick the
+ones in between (from the open session, when nothing is picked yet). Right-click one of them to archive, restore or
+delete them all at once, or press ⌫ to delete them; Esc or a plain click clears the pick. Sessions
+whose worktrees have uncommitted changes are asked about together: keep those worktrees or delete
+them with the changes. The confirmation names every session it deletes and marks the open one.
 
 ### Workspaces
 
@@ -178,6 +187,47 @@ button in its bar, or add a **Changes** pane from a pane's split menu (or `--pan
 pane shows the changes of its own session's folder. Voltran reads the last commit's side with
 `git cat-file`, which runs none of the repository's filters or textconv drivers, and the file on
 disk without following links; binary files and files over 512 KB are not shown.
+
+### Editor
+
+An **Editor** pane shows the files of its session's folder (the worktree, for a session in one) as a
+tree, and edits them in Monaco with syntax highlighting, tabs and the editing keys of VS Code. Press
+⌃⌥O to open one to the right of the focused pane, such as next to Claude Code, or add it from a
+pane's split menu (or `--pane editor`); like any pane it can go anywhere in the layout or into a
+workspace. Folders open as you expand them; files git ignores are dimmed, and `.git` is hidden.
+Changed files show their git state as in the changes view (M, U, A, D, R, ! in its colour), and a
+folder shows a dot in the colour of the strongest change inside it. ⌘B or the button left of the
+tabs hides the tree. The editor's font, tab size, word wrap, minimap and line numbers are in the
+`editor` section of the [settings file](#settings-file), and in ⌘K (type “editor”); its font follows
+the terminal's until you give it one, and the changes view uses the same font.
+
+| Key | In an editor pane |
+| --- | --- |
+| ⌘S / ⌥⌘S | Save the file / every file |
+| ⌘P | Open a file by name |
+| ⇧⌘F | Search in the files |
+| ⌘B | Show or hide the tree |
+| ⌃W | Close the tab (⌘W belongs to the browser) |
+| ⌥⌘← / ⌥⌘→ | Previous / next tab |
+| F2, ⌫ | Rename or delete the file selected in the tree |
+| F1 | Every command of the editor's own (⌘F find, ⌥⌘F replace, ⌘/ comment, ⌥↑/⌥↓ move a line…) |
+
+Off a Mac, ⌘ is Ctrl here, ⌃W is Alt+W, and tabs step with Ctrl+Alt+PageUp/PageDown. Right-click the
+tree to create, rename or delete files and folders: a name with slashes creates the folders on the
+way, and deleting moves to the Trash (on Linux, the freedesktop.org trash), asking before it deletes
+for good when it cannot. The open file is read again every two seconds, so an agent's edit appears
+as it lands, as one step you can undo. When the file also has unsaved changes, nothing is
+overwritten: the editor asks whether to take the version on disk or overwrite it with yours, and
+saving checks again, so a save never replaces an edit it has not seen. Unsaved text stays while you
+switch sessions; closing the tab, the pane or the window asks first. Files that are not UTF-8 text or
+are over 4 MB open read-only as a note. Every path stays inside the session's folder, links included.
+
+⇧⌘F (Ctrl+Shift+F off a Mac), or the magnifier above the tree, searches the files of the folder,
+starting from the selected text. **Aa**, **ab** and **.\*** next to the field match case, match
+whole words and take a regular expression (JavaScript's, as in ⌘F). Results are grouped by file;
+click one to open the file with the match selected. The search skips the files git ignores (outside
+a repository, `.git` and `node_modules`) and files over 1 MB, and stops after 2,000 matches or when it
+has taken too long, saying so under the field.
 
 ### Worktrees
 
@@ -270,7 +320,9 @@ or a choice, the view says so, and you answer in the terminal.
 Every pane has notes of its own: ⌃⌥E or the note button in its title bar opens them in a drawer on
 the right of the terminal. They save as you type and stay until the pane is closed, across restarts.
 A dot on the button means the pane has notes; it turns blue when an agent changed them since you
-last looked.
+last looked. Drag the drawer's left edge to make it between 180 and 900 pixels wide, or nearly all
+the way to the right to close it; double-click the edge to go back to the default width. Every pane's
+drawer opens at the width you chose last.
 
 The agent in the pane shares them. Claude Code gets them when a session starts, resumes or compacts,
 and again on your next prompt after you change them, and it writes its decisions, progress and next
@@ -282,6 +334,89 @@ agent can write them, and Claude is told to wait. The lock lifts three seconds a
 or when you leave the drawer. While Claude is editing them, the drawer waits for it instead. If a
 save is refused anyway, for example because the notes are open in another window, your text stays
 and you choose between keeping it and loading the other version.
+
+Every project has notes too, shared by all of its sessions and worktrees: the **Project** tab of the
+same drawer, or **Show project notes** in a pane's menu. Keep there what every session should know,
+such as conventions and decisions. Claude Code and OpenCode in any pane of the project get them the
+same way as the pane's own, and Claude sees them again on its next prompt after you or another agent
+change them. Every pane has their path in `$VOLTRAN_PROJECT_NOTES`. They are deleted with the project.
+
+### Tasks
+
+Voltran can type prompts into agents for you. **Queue a task…** in an agent pane's menu, **New task…**
+in ⌘K, or a **Tasks** pane (from **Add pane**) opens the composer:
+
+- **Queue.** Each agent pane runs its tasks one after another: Voltran types the next prompt once the
+  agent has finished its turn, and keeps the agent's last reply as the task's result. A pane that is
+  asleep or has exited is started for its task. Its title bar shows how many tasks wait for it.
+- **Broadcast.** Pick several agents and each gets the same prompt as a task of its own.
+- **New pane.** Pick **+ Claude Code**, **+ Codex** or **+ OpenCode** to open a pane for the task.
+- **Dependencies.** **Start after** makes a task wait until the chosen tasks are done, and puts their
+  results in front of its prompt. If one of them fails or is cancelled, the task fails too.
+- **Handoff.** **Hand off context from** (or **Hand off to another agent…** in a pane's menu) puts that
+  pane's last reply, its notes and its latest finished tasks in front of the prompt.
+- **Subtasks.** **Subtask of** files a task under another one.
+
+A turn that ends with a question does not finish the task: it stays **Asking you** until you answer
+and the agent finishes the turn after that, so nothing that waits for it starts early. **Mark done**
+finishes it by hand. Interrupting the agent cancels its task; a task that was running when the daemon
+stopped is marked failed, and **Retry** queues it again.
+
+The Tasks pane shows the project's tasks as a graph, where solid arrows point from a task to the ones
+that wait for it and dashed lines to its subtasks, or as one queue per agent, where queued tasks can
+be reordered. Drag a task in the graph to move it; it keeps its place until **Reset layout**. Select a
+task for its prompt, its result and what it waits for.
+
+<p align="center">
+  <img src="docs/tasks.png" alt="The Tasks pane showing a dependency graph: Claude Code is running the lead task, two delegated tasks are done, OpenCode is running the replay command and two tasks wait for it, with the four agents' terminals below, split diagonally into the dark and light themes" width="1000">
+</p>
+
+Agents delegate too. Claude Code and OpenCode are told about `$VOLTRAN_TASK`, a script that every agent
+pane (Claude Code, Codex, OpenCode) can run with its pane's hook secret:
+
+```bash
+"$VOLTRAN_TASK" delegate --agent codex --handoff "Port the lexer to Rust"   # prints the task id
+"$VOLTRAN_TASK" delegate --to <pane> --after <task> "Benchmark it"           # an existing pane, after a task
+"$VOLTRAN_TASK" wait <task>                                                  # its status and last reply
+"$VOLTRAN_TASK" list                                                         # the project's agent panes and tasks
+"$VOLTRAN_TASK" link <task> --after <task> --parent <task>                   # rewire a queued task
+"$VOLTRAN_TASK" move <task> --before <task>                                  # reorder a pane's queue
+"$VOLTRAN_TASK" cancel|retry|done <task>                                     # as the task's buttons do
+"$VOLTRAN_TASK" edit <task> --title "…" --prompt "…"                         # rename, or rewrite a queued prompt
+"$VOLTRAN_TASK" remove <task>|finished                                       # drop a task, or every finished one
+"$VOLTRAN_TASK" spawn --agent claude --title Reviewer                        # an agent pane with no task yet
+"$VOLTRAN_TASK" board                                                        # open the Tasks pane next to the agent
+```
+
+So an agent can lay out a whole plan, with steps that wait for each other running in parallel panes,
+and adjust it as it learns more, while you watch it in the graph and step in from the same buttons. A
+delegated task is a subtask of the task the delegating agent is running (`--parent` files it elsewhere),
+so the graph shows who asked for what, and the subagents Claude Code runs during a task show under it
+as live subtasks; select one to open its transcript.
+
+### Agents view
+
+With `"autoAgenticViewEnabled": true` in the [settings file](#settings-file) (or ⌘K →
+**Open the agents view when agents delegate**), a window covers the panes as soon as an agent hands
+work to another agent, and again when the agents of an exchange you closed delegate more. While it
+shows an unfinished exchange, delegations in other projects do not take it over. It draws the
+exchange on a canvas, left to right: you and each agent are a node with a badge for its state
+(working, waiting, asking you, done, failed) and what it is doing written under it. Solid wires lead
+from whoever gave work to the agent that took it, dashed ones from a task's results to the agent that
+waits for them (unless a solid wire already joins the two), and dotted ones to the subagents Claude
+runs, which hang below their agent as round nodes. Scroll or drag the background to pan, pinch,
+⌘-scroll or the + and − buttons to zoom, and **Fit** brings every node back into view. The panel
+beside it has the messages: each task out, and each reply, question or failure back. Select an agent to see only its own, and for Claude Code
+its thinking, what it writes along the way and its tool calls between them (Codex and OpenCode do not
+share theirs yet); double-click it to open its pane. Drag the nodes to arrange them; Voltran keeps
+where you put them per project until **Reset layout**. When every task of the exchange has finished it turns into a summary (outcomes,
+time per agent, each result), and with the setting on it opens again for it if you closed it; a retry
+turns it back into the canvas. Esc closes it; the robot button above the panes (or ⌘K → **Show the agents
+talking**) opens it for the session's project at any time, on the tasks still going on, or else on the last exchange.
+
+<p align="center">
+  <img src="docs/agents.png" alt="The agents view mid-exchange: a canvas wiring You, Claude Code, Codex, OpenCode and a second Claude Code, beside a panel with the messages they sent each other, split diagonally into the dark and light themes" width="1000">
+</p>
 
 ### Shortcuts
 
@@ -305,6 +440,7 @@ Shortcuts use ⌃⌥ (Control + Option) so they never collide with the terminal.
 | ⌃⌥C | Switch the focused Claude Code pane between its conversation and its terminal |
 | ⌃⌥E | Show or hide the notes of the focused pane |
 | ⌃⌥G | Show or hide the git changes of the focused session |
+| ⌃⌥O | Open the files of the focused session in an editor to its right |
 | ⌃⌥/ | Show all shortcuts |
 
 In terminals, Option types the characters of your keyboard layout (such as @ and { on Turkish Q), as
@@ -331,11 +467,12 @@ project list on the other side.
 ### Settings file
 
 Every choice above is saved in `~/.voltran/settings.json`, and you can edit that file instead of
-using ⌘K: ⌘K → **Open the settings file** opens it in a terminal editor in a pane next to the focused
-one, creating it with every setting and the values each accepts. The editor is `editor.command`, or
-`$VISUAL`, then `$EDITOR`, then `vim`; the pane closes when the editor exits cleanly. With no session
-open, or with **Open the settings file in the default app**, it opens in your system's editor
-instead. The file takes comments and trailing commas, like VS Code's:
+using ⌘K: ⌘K → **Open the settings file** opens it as a tab of the session's editor pane (one opens
+next to the focused pane if there is none), creating it with every setting and the values each
+accepts; ⌘S saves it, and a value Voltran does not accept is named in the window. **Open the settings
+file in a terminal editor** uses `editor.command`, or `$VISUAL`, then `$EDITOR`, then `vim`, in a pane
+that closes when the editor exits cleanly. With no session open, or with **Open the settings file in
+the default app**, it opens in your system's editor instead. The file takes comments and trailing commas, like VS Code's:
 
 ```jsonc
 {
@@ -344,14 +481,46 @@ instead. The file takes comments and trailing commas, like VS Code's:
     "terminal": { "fontFamily": "JetBrains Mono", "fontSize": 13 },
     "ui": { "fontFamily": "", "fontSize": 13 }, // "" is the system font
     "sidebar": { "position": "left" }, // "left" or "right"
-    "editor": { "command": "" },       // such as "nvim"
+    "editor": {
+        "command": "",                 // what opens this file in a pane, such as "nvim"
+        "fontFamily": "",              // the editor pane's font; "" is the terminal's
+        "fontSize": null,              // null is the terminal's
+        "tabSize": 4,                  // for files without indentation of their own
+        "wordWrap": false,
+        "minimap": false,
+        "lineNumbers": "on",           // "on", "relative" or "off"
+        "lineHeight": null,            // null is the font's own; 1 to 3 times the font size
+        "paddingTop": 0,               // pixels above the first line, 0 to 100
+        "paddingLeft": 0,              // pixels between the line numbers and the text, 0 to 100
+        "fontLigatures": false,
+        "cursorStyle": "line",         // "line", "block" or "underline"
+        "cursorBlinking": "blink",     // "blink", "smooth", "phase", "expand" or "solid"
+        "renderWhitespace": "selection", // "none", "boundary", "selection", "trailing" or "all"
+        "renderLineHighlight": "gutter", // "none", "gutter", "line" or "all"
+        "rulers": [],                  // columns, such as [80, 120]
+        "insertSpaces": true,          // spaces or tabs, where a file does not show which
+        "detectIndentation": true,     // take the indentation from each file
+        "bracketPairColorization": true,
+        "autoClosingBrackets": true,
+        "quickSuggestions": true,      // suggest words from the file while typing
+        "folding": true,
+        "stickyScroll": false,
+        "smoothScrolling": false,
+        "scrollBeyondLastLine": false,
+        "trimTrailingWhitespace": false, // on save (not on an auto save after a delay)
+        "insertFinalNewline": false,   // on save
+        "autoSave": "off",             // "off", "afterDelay" or "onFocusChange"
+        "autoSaveDelay": 1000          // milliseconds, for "afterDelay"
+    },
     "git": { "pullRequests": true },   // look up each branch's pull request with gh
+    "updates": { "check": true },      // say when a newer Voltran is on npm
     "push": {
         "enabled": true,               // notify paired phones
         "events": ["needs-input"],     // also "done" and "exited"
         "content": "minimal",          // "minimal", "titles" or "full"
         "delaySeconds": 30             // how long a pane waits before your phone hears of it
-    }
+    },
+    "autoAgenticViewEnabled": false    // open the agents view when an agent delegates
 }
 ```
 
@@ -425,13 +594,19 @@ packages/
   that print them into Claude's context and refuse its edits while you type, and permission to read
   and edit their own pane's notes folder without asking, and no other pane's.
   OpenCode panes get them, with a short guide, as instructions. The lock while you type makes the
-  file and its folder read-only on disk and expires if the window goes away.
-- **Codex status.** Voltran starts Codex with its hooks as `-c` overrides, which add to your own
+  file and its folder read-only on disk and expires if the window goes away. A project's notes are
+  `~/.voltran/project-notes/<project>/notes.md` and work the same way, with permission for that
+  project's folder only.
+- **Codex status and resume.** Voltran starts Codex with its hooks as `-c` overrides, which add to your own
   hooks. Codex runs a hook only after you trust it: the first Codex pane asks "Hooks need review",
   and **Trust all and continue** lets every later pane report prompts, tools, approval requests
   and the end of each turn. Until then, and when you decline, the pane gets its status from the
   terminal like other agents, and a finished turn reminds you to trust the hooks in `/hooks`. With
-  overrides on its command line, Codex runs without its shared background server and says so as a
+  trusted hooks reporting, Voltran records the exact conversation ID and resumes it when the pane
+  starts again. Without trusted hooks, Voltran also recovers the exact session from Codex shell
+  snapshots that identify the pane. The pane header shows **Hooks connected** or **Estimated status**.
+  With overrides on its command line,
+  Codex runs without its shared background server and says so as a
   startup warning; the hooks need that, since they find their pane through its environment.
 - **Other agents.** Status comes from the terminal: streaming output means working, a quiet period
   after work means finished, and a terminal bell means the agent needs input.
@@ -455,6 +630,8 @@ A local server that can start processes is reachable from every web page you ope
 - rejects any `Host` header other than its own, which blocks DNS rebinding;
 - rejects any `Origin` other than its own, on HTTP and WebSocket alike;
 - accepts agent hooks only with the per-pane secret, never the main token;
+- lets an agent, with that secret, queue, change and remove tasks and open agent panes and the Tasks
+  pane only in its own project, and read only that project's tasks;
 - reads a subagent transcript only at the path derived from Claude's own hook data, never from a
   path a client sends, refuses one reached through a symlink, and drops control characters from it
   before the viewer writes it to a terminal;
@@ -473,6 +650,15 @@ A local server that can start processes is reachable from every web page you ope
   Microsoft), so a forged subscription cannot point the daemon at your network, encrypts each one
   for the phone (RFC 8291), and keeps the push endpoints and its signing key in `~/.voltran/push`,
   out of the API, the windows and `voltran doctor`.
+
+The daemon makes one request of its own to the internet: to tell you about a new version, it asks
+`https://registry.npmjs.org/voltran/latest` for the latest version number when it starts and then once
+a day, and keeps the answer in `~/.voltran/update.json`. The request carries no id, usage data or
+headers of Voltran's own; when it fails, nothing is shown and nothing is retried until the next day.
+A newer version shows as a line at the bottom of the sidebar, with the changelog and the command
+that updates your copy: `npm i -g voltran`, or `brew upgrade voltran` when Homebrew installed it.
+You run it yourself: Voltran never installs anything, since a restart ends the agents' sessions. Turn it off with `"updates": { "check": false }` in the settings file or
+`VOLTRAN_NO_UPDATE_CHECK=1`; a development daemon and a git checkout never check.
 
 Child processes do not inherit the environment of a Claude session that launched the daemon
 (`CLAUDECODE`, messaging sockets and tokens) or the identity variables of the terminal that launched
@@ -508,7 +694,7 @@ experiments away from your real sessions.
 ## Roadmap
 
 - Session templates
-- Sending a prompt to one or many agents, and headless `claude -p` runs streamed into panes
+- Headless `claude -p` runs streamed into panes
 - An agent-to-agent message bus exposed as an MCP server
 - A native window (Tauri) with a dock badge and global shortcuts
 - Project providers that discover work automatically, for example task folders in a repository

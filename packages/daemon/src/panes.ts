@@ -11,16 +11,25 @@ import {
     claudeConfigDir,
     isClaudeHookEvent,
     isCodexHookEvent,
+    isCodexSessionId,
     isOpencodeEvent,
     resolveBinary,
+    TASK_SCRIPT,
     type ClaudeHookEvent,
     type CodexHookEvent,
     type OpencodeEvent,
 } from './adapters.ts';
 import { safeEqual } from './security.ts';
+import { findCodexSession } from './codex-session.ts';
 import { ActivityTracker, claudeTransition, codexTransition, OpencodeStatus, type StatusChange } from './status.ts';
 import { SubagentTracker, type SubagentLocation, type SubagentTranscript } from './subagents.ts';
-import { findClaudeTranscript, isClaudeSessionId, isClaudeTranscript, readSubagentMeta, subagentTranscriptPath } from './transcripts.ts';
+import {
+    findClaudeTranscript,
+    isClaudeSessionId,
+    isClaudeTranscript,
+    readSubagentMeta,
+    subagentTranscriptPath,
+} from './transcripts.ts';
 
 export interface PaneClient {
     sendText(text: string): void;
@@ -72,7 +81,13 @@ export interface PaneManagerOptions {
     onAttention: (pane: Pane, status: AttentionStatus, body: string) => void;
     onExit?: (pane: Pane, exitCode: number) => void;
     onUserInput?: () => void;
-    notes?: { guide: string; file: (pane: Pane) => string | null };
+    onStatus?: (pane: Pane, previous: PaneStatus, change: StatusChange) => void;
+    notes?: {
+        guide: string;
+        file: (pane: Pane) => string | null;
+        projectGuide: string;
+        projectFile: (pane: Pane) => string | null;
+    };
     heuristicQuietMs?: number;
     hooksSilenceMs?: number;
     startupPromptMs?: number;
@@ -86,6 +101,7 @@ const KILL_GRACE_MS = 3000;
 const VIEWER_SIGNAL_DELAY_MS = 750;
 const SHUTDOWN_FLUSH_MS = 1000;
 const ECHO_WINDOW_MS = 400;
+const SUBMIT_DELAY_MS = 120;
 
 // Leaving the alternate screen restores the saved cursor, and with nothing saved that is the top of
 // the screen, where the notice that follows would overwrite the output. xterm saves a cursor per
@@ -135,7 +151,13 @@ export class PaneManager {
     }
 
     views(): (Pane & PaneRuntimeState)[] {
-        return [...this.runtimes.values()].map((runtime) => ({ ...runtime.pane, ...runtime.state }));
+        return [...this.runtimes.values()].map((runtime) => ({
+            ...runtime.pane,
+            ...runtime.state,
+            ...(runtime.pane.adapter === 'codex'
+                ? { hookStatus: runtime.hooked ? ('connected' as const) : ('pending' as const) }
+                : {}),
+        }));
     }
 
     status(id: string): PaneStatus | null {
@@ -169,7 +191,12 @@ export class PaneManager {
                 return;
             }
             const snapshot = runtime.serializer.serialize({ scrollback: SCROLLBACK_LINES });
-            this.sendMessage(client, { type: 'snapshot', data: snapshot, cols: runtime.term.cols, rows: runtime.term.rows });
+            this.sendMessage(client, {
+                type: 'snapshot',
+                data: snapshot,
+                cols: runtime.term.cols,
+                rows: runtime.term.rows,
+            });
             for (const entry of attachment.queue) {
                 if (typeof entry === 'string') {
                     client.sendBinary(Buffer.from(entry, 'utf8'));
@@ -197,13 +224,61 @@ export class PaneManager {
         }
         this.options.onUserInput?.();
         // Claude sends no hook when the user cancels a question, plan or permission prompt with Esc or ⌃C.
-        if (runtime.pane.adapter === 'claude' && runtime.state.status === 'needs-input' && (data === '\x1b' || data === '\x03')) {
+        if (
+            runtime.pane.adapter === 'claude' &&
+            runtime.state.status === 'needs-input' &&
+            (data === '\x1b' || data === '\x03')
+        ) {
             this.setStatus(runtime, { status: 'idle', detail: 'Interrupted' });
         }
         runtime.tracker?.input();
         if (runtime.state.status === 'done') {
             this.setStatus(runtime, { status: 'idle', detail: runtime.state.detail });
         }
+    }
+
+    // Types a prompt the way a paste does, then Enter on its own, as the composer does: inside the same
+    // write an agent can take Enter as part of the paste.
+    submit(id: string, text: string): boolean {
+        const runtime = this.runtimes.get(id);
+        const pty = runtime?.pty;
+        if (!runtime || !pty) {
+            return false;
+        }
+        const clean = text.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
+        this.input(
+            id,
+            runtime.term.modes.bracketedPasteMode ? `\x1b[200~${clean}\x1b[201~` : clean.replace(/\n/g, ' '),
+        );
+        setTimeout(() => {
+            if (runtime.pty === pty) {
+                this.input(id, '\r');
+            }
+        }, SUBMIT_DELAY_MS);
+        return true;
+    }
+
+    // Starts the process of a pane no window has opened yet, or one that exited, so a queued task can
+    // run in it.
+    wake(id: string): void {
+        const runtime = this.runtimes.get(id);
+        if (!runtime || runtime.pty || adapterFor(runtime.pane.adapter).kind === 'page') {
+            return;
+        }
+        if (runtime.pane.ended) {
+            this.restart(id);
+        } else {
+            this.spawn(runtime);
+        }
+    }
+
+    quietFor(id: string): number {
+        const runtime = this.runtimes.get(id);
+        return runtime?.pty ? Date.now() - runtime.lastOutputAt : 0;
+    }
+
+    running(id: string): boolean {
+        return Boolean(this.runtimes.get(id)?.pty);
     }
 
     resize(id: string, cols: number, rows: number): void {
@@ -282,6 +357,10 @@ export class PaneManager {
         return runtime?.hookSecret && safeEqual(secret, runtime.hookSecret) ? runtime : null;
     }
 
+    isReport(id: string, secret: string): boolean {
+        return this.hookedRuntime(id, secret) !== null;
+    }
+
     isClaudeReport(id: string, secret: string): boolean {
         return this.hookedRuntime(id, secret)?.pane.adapter === 'claude';
     }
@@ -314,6 +393,13 @@ export class PaneManager {
             runtime.tracker?.dispose();
             runtime.tracker = null;
         }
+        if (isCodexSessionId(payload.session_id) && payload.session_id !== runtime.pane.agentSessionId) {
+            this.updateRecord(runtime, { agentSessionId: payload.session_id, agentResumable: false });
+        }
+        if (isCodexSessionId(payload.session_id) && event !== 'SessionStart' && !runtime.pane.agentResumable) {
+            this.updateRecord(runtime, { agentResumable: true });
+        }
+        this.options.onChange();
         const change = codexTransition(event, payload, runtime.state.status);
         if (change) {
             this.setStatus(runtime, change);
@@ -339,7 +425,8 @@ export class PaneManager {
             this.notifyViewers(runtime, before);
         }
         // A background subagent's tool calls go on while the main session waits for the user's answer.
-        const fromSubagent = typeof payload.agent_id === 'string' && (event === 'PreToolUse' || event === 'PostToolUse');
+        const fromSubagent =
+            typeof payload.agent_id === 'string' && (event === 'PreToolUse' || event === 'PostToolUse');
         const change = runtime.asking && fromSubagent ? null : claudeTransition(event, payload);
         if (change) {
             this.setStatus(runtime, change);
@@ -352,9 +439,16 @@ export class PaneManager {
 
     // The plugin reports subagents' sessions only for their prompts, so any other session it names is
     // one the user opened in the pane, which is the one to resume.
-    private opencodeHook(runtime: Runtime, status: OpencodeStatus, event: OpencodeEvent, payload: Record<string, unknown>): void {
+    private opencodeHook(
+        runtime: Runtime,
+        status: OpencodeStatus,
+        event: OpencodeEvent,
+        payload: Record<string, unknown>,
+    ): void {
         const sessionId =
-            typeof payload.session_id === 'string' && OPENCODE_SESSION_ID.test(payload.session_id) ? payload.session_id : null;
+            typeof payload.session_id === 'string' && OPENCODE_SESSION_ID.test(payload.session_id)
+                ? payload.session_id
+                : null;
         let recordChanged = false;
         if (sessionId && sessionId !== runtime.pane.agentSessionId) {
             this.updateRecord(runtime, { agentSessionId: sessionId, agentResumable: true });
@@ -431,13 +525,21 @@ export class PaneManager {
         }
     }
 
-    private updateRecord(runtime: Runtime, patch: Partial<Pick<Pane, 'ended' | 'agentSessionId' | 'agentResumable'>>): void {
+    private updateRecord(
+        runtime: Runtime,
+        patch: Partial<Pick<Pane, 'ended' | 'agentSessionId' | 'agentResumable'>>,
+    ): void {
         runtime.pane = { ...runtime.pane, ...patch };
         this.options.onPaneRecord(runtime.pane);
     }
 
     private createRuntime(pane: Pane): Runtime {
-        const term = new headless.Terminal({ cols: 120, rows: 32, scrollback: SCROLLBACK_LINES, allowProposedApi: true });
+        const term = new headless.Terminal({
+            cols: 120,
+            rows: 32,
+            scrollback: SCROLLBACK_LINES,
+            allowProposedApi: true,
+        });
         const serializer = new serialize.SerializeAddon();
         term.loadAddon(serializer);
 
@@ -494,6 +596,7 @@ export class PaneManager {
     }
 
     private spawn(runtime: Runtime): void {
+        this.recoverCodexSession(runtime);
         const { pane } = runtime;
         const adapter = adapterFor(pane.adapter);
         if (adapter.kind === 'page') {
@@ -507,6 +610,7 @@ export class PaneManager {
         }
         const subagentRunning = pane.adapter === 'subagent' && this.isFollowedTranscript(pane.command);
         const notesFile = this.options.notes?.file(pane) ?? null;
+        const projectNotesFile = this.options.notes?.projectFile(pane) ?? null;
         const spec = adapter.launch({
             pane,
             shell: this.options.shell,
@@ -514,16 +618,20 @@ export class PaneManager {
             baseEnv: this.options.baseEnv,
             notesFile,
             notesGuide: this.options.notes?.guide ?? null,
+            projectNotesFile,
+            projectNotesGuide: this.options.notes?.projectGuide ?? null,
         });
         const extraEnv: Record<string, string> = {
             ...spec.env,
             ...(notesFile ? { VOLTRAN_NOTES: notesFile } : {}),
+            ...(projectNotesFile ? { VOLTRAN_PROJECT_NOTES: projectNotesFile } : {}),
             ...(secret
                 ? {
                       VOLTRAN_PANE_ID: pane.id,
                       VOLTRAN_HOOK_SECRET: secret,
                       VOLTRAN_HOOK_HEADER: this.hookHeader(pane.id, secret)!,
                       VOLTRAN_URL: this.options.url,
+                      VOLTRAN_TASK: TASK_SCRIPT,
                   }
                 : {}),
         };
@@ -613,7 +721,16 @@ export class PaneManager {
         return file;
     }
 
+    private recoverCodexSession(runtime: Runtime): void {
+        if (runtime.pane.adapter !== 'codex' || runtime.hooked || runtime.pane.agentResumable) return;
+        const sessionId = findCodexSession(this.options.baseEnv, runtime.pane.id, runtime.hookSecret);
+        if (sessionId && (sessionId !== runtime.pane.agentSessionId || !runtime.pane.agentResumable)) {
+            this.updateRecord(runtime, { agentSessionId: sessionId, agentResumable: true });
+        }
+    }
+
     private stopProcess(runtime: Runtime): void {
+        this.recoverCodexSession(runtime);
         runtime.generation += 1;
         runtime.hookSecret = null;
         this.hookHeader(runtime.pane.id, null);
@@ -641,7 +758,10 @@ export class PaneManager {
     }
 
     private isFollowedTranscript(transcriptPath: string | null): boolean {
-        return transcriptPath !== null && [...this.runtimes.values()].some((runtime) => runtime.subagents.isFollowing(transcriptPath));
+        return (
+            transcriptPath !== null &&
+            [...this.runtimes.values()].some((runtime) => runtime.subagents.isFollowing(transcriptPath))
+        );
     }
 
     // Tells the panes viewing a subagent that stopped to read the rest of its transcript and mark it
@@ -717,6 +837,9 @@ export class PaneManager {
         if (previous !== change.status && isAttention(change.status)) {
             this.options.onAttention(runtime.pane, change.status, change.detail ?? '');
         }
+        if (previous !== change.status) {
+            this.options.onStatus?.(runtime.pane, previous, change);
+        }
     }
 
     private maintain(): void {
@@ -728,9 +851,14 @@ export class PaneManager {
             if (!runtime.pty) {
                 continue;
             }
+            this.recoverCodexSession(runtime);
             const adapter = adapterFor(runtime.pane.adapter);
             const quietFor = now - runtime.lastOutputAt;
-            if ((adapter.statusSource === 'hooks' || runtime.hooked) && runtime.state.status === 'working' && quietFor > silenceMs) {
+            if (
+                (adapter.statusSource === 'hooks' || runtime.hooked) &&
+                runtime.state.status === 'working' &&
+                quietFor > silenceMs
+            ) {
                 this.setStatus(runtime, { status: 'idle', detail: 'No activity, possibly interrupted' });
             }
             // Prompts shown before the agent's first hook (folder trust, login, update notices) would
@@ -783,7 +911,8 @@ export class PaneManager {
 
 // xterm.js sends focus reports and answers a program's device, cursor, mode, window, keyboard and
 // colour queries through the same input channel as keystrokes, while nobody is at the keyboard.
-const TERMINAL_REPLY = /\x1b\[[IO]|\x1b\[\?\d*u|\x1b\[[?>=]?[\d;]*(?:[cnRt]|\$y)|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\/g;
+const TERMINAL_REPLY =
+    /\x1b\[[IO]|\x1b\[\?\d*u|\x1b\[[?>=]?[\d;]*(?:[cnRt]|\$y)|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\/g;
 
 export function isTyped(data: string): boolean {
     return data.replace(TERMINAL_REPLY, '').length > 0;

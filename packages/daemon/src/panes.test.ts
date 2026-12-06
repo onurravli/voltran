@@ -126,7 +126,10 @@ describe('PaneManager', () => {
 
     it('never starts a process for a preview or changes pane', () => {
         const { manager, recorded } = setup();
-        for (const pane of [makePane({ adapter: 'preview', command: 'http://localhost:5173/' }), makePane({ adapter: 'changes' })]) {
+        for (const pane of [
+            makePane({ adapter: 'preview', command: 'http://localhost:5173/' }),
+            makePane({ adapter: 'changes' }),
+        ]) {
             manager.add(pane);
             manager.attach(pane.id, new FakeClient());
             manager.resize(pane.id, 80, 24);
@@ -198,24 +201,36 @@ describe('PaneManager', () => {
 
     it('accepts hook reports only with the secret of the current process', () => {
         const { manager, recorded } = setup();
-        const pane = makePane({ adapter: 'claude', command: null, agentSessionId: '6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b' });
+        const pane = makePane({
+            adapter: 'claude',
+            command: null,
+            agentSessionId: '6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b',
+        });
         manager.add(pane);
         const internals = manager as unknown as Internals;
         internals.runtimes.get(pane.id)!.hookSecret = 'per-spawn-secret';
 
         expect(manager.hook(pane.id, 'wrong-secret!!!!', 'Stop', {})).toBe(false);
 
-        expect(manager.hook(pane.id, 'per-spawn-secret', 'SessionStart', { session_id: '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d' })).toBe(
-            true,
-        );
-        expect(recorded.records.at(-1)).toMatchObject({ agentSessionId: '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d', agentResumable: false });
+        expect(
+            manager.hook(pane.id, 'per-spawn-secret', 'SessionStart', {
+                session_id: '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d',
+            }),
+        ).toBe(true);
+        expect(recorded.records.at(-1)).toMatchObject({
+            agentSessionId: '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d',
+            agentResumable: false,
+        });
         manager.hook(pane.id, 'per-spawn-secret', 'SessionStart', { session_id: '--dangerously-skip-permissions' });
         expect(recorded.records.at(-1)).toMatchObject({ agentSessionId: '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d' });
 
         manager.hook(pane.id, 'per-spawn-secret', 'UserPromptSubmit', { prompt: 'fix it' });
         expect(view(manager, pane.id)).toMatchObject({ status: 'working', detail: 'fix it', agentResumable: true });
 
-        manager.hook(pane.id, 'per-spawn-secret', 'Notification', { notification_type: 'permission_prompt', message: 'Allow Bash?' });
+        manager.hook(pane.id, 'per-spawn-secret', 'Notification', {
+            notification_type: 'permission_prompt',
+            message: 'Allow Bash?',
+        });
         expect(view(manager, pane.id)).toMatchObject({ status: 'needs-input', detail: 'Allow Bash?' });
 
         manager.hook(pane.id, 'per-spawn-secret', 'Stop', { last_assistant_message: 'Fixed.' });
@@ -224,6 +239,38 @@ describe('PaneManager', () => {
 
         manager.markSeen(pane.id);
         expect(view(manager, pane.id).status).toBe('idle');
+    });
+
+    it('records the exact Codex session and exposes trusted hook health', () => {
+        const { manager, recorded } = setup();
+        const pane = makePane({ adapter: 'codex', command: null });
+        manager.add(pane);
+        const runtime = (manager as unknown as Internals).runtimes.get(pane.id)!;
+        runtime.hookSecret = 'per-spawn-secret';
+        const report = (event: string, payload: Record<string, unknown>) =>
+            manager.hook(pane.id, 'per-spawn-secret', event, payload);
+        expect(view(manager, pane.id).hookStatus).toBe('pending');
+        expect(manager.hook(pane.id, 'wrong-secret!!!!', 'SessionStart', {})).toBe(false);
+        expect(view(manager, pane.id).hookStatus).toBe('pending');
+        const id = '019aaaab-1234-7890-abcd-123456789abc';
+        report('SessionStart', { session_id: id });
+        expect(view(manager, pane.id)).toMatchObject({
+            hookStatus: 'connected',
+            agentSessionId: id,
+            agentResumable: false,
+        });
+        report('UserPromptSubmit', { session_id: id, prompt: 'fix it' });
+        expect(recorded.records.at(-1)).toMatchObject({ agentSessionId: id, agentResumable: true });
+        report('Stop', { session_id: '--last', last_assistant_message: 'Done.' });
+        expect(view(manager, pane.id)).toMatchObject({ agentSessionId: id, status: 'done' });
+        report('Interrupt', { session_id: id });
+        expect(view(manager, pane.id).status).toBe('idle');
+        const next = '019aaaab-1234-7890-abcd-123456789abd';
+        report('SessionStart', { session_id: next, source: 'clear' });
+        expect(recorded.records.at(-1)).toMatchObject({ agentSessionId: next, agentResumable: false });
+        const restored = setup().manager;
+        restored.add(manager.pane(pane.id)!);
+        expect(view(restored, pane.id)).toMatchObject({ hookStatus: 'pending', agentSessionId: next });
     });
 
     it('lists the running subagents a Claude pane reports through its hooks', () => {
@@ -238,8 +285,15 @@ describe('PaneManager', () => {
             tool_use_id: 't1',
             tool_input: { description: 'review the diff', subagent_type: 'general-purpose', run_in_background: true },
         });
-        expect(manager.hook(pane.id, 'per-spawn-secret', 'SubagentStart', { agent_id: 'a1', agent_type: 'general-purpose' })).toBe(true);
-        expect(view(manager, pane.id).subagents).toMatchObject([{ id: 'a1', description: 'review the diff', background: true }]);
+        expect(
+            manager.hook(pane.id, 'per-spawn-secret', 'SubagentStart', {
+                agent_id: 'a1',
+                agent_type: 'general-purpose',
+            }),
+        ).toBe(true);
+        expect(view(manager, pane.id).subagents).toMatchObject([
+            { id: 'a1', description: 'review the diff', background: true },
+        ]);
 
         expect(manager.hook(pane.id, 'wrong-secret!!!!', 'SubagentStop', { agent_id: 'a1' })).toBe(false);
         expect(view(manager, pane.id).subagents).toHaveLength(1);
@@ -383,7 +437,10 @@ describe('PaneManager', () => {
         const pane = makePane({ cwd: '/definitely/not/here' });
         manager.add(pane);
         manager.resize(pane.id, 80, 24);
-        expect(view(manager, pane.id)).toMatchObject({ status: 'exited', detail: 'working directory not found: /definitely/not/here' });
+        expect(view(manager, pane.id)).toMatchObject({
+            status: 'exited',
+            detail: 'working directory not found: /definitely/not/here',
+        });
     });
 
     it('marks a hooks agent stuck at a pre-hook prompt as needing input', async () => {
@@ -444,7 +501,10 @@ describe('PaneManager', () => {
 
         manager.hook(pane.id, 'per-spawn-secret', 'PostToolUse', { tool_name: 'ExitPlanMode' });
         expect(view(manager, pane.id).status).toBe('working');
-        manager.hook(pane.id, 'per-spawn-secret', 'Notification', { notification_type: 'permission_prompt', message: 'Allow Bash?' });
+        manager.hook(pane.id, 'per-spawn-secret', 'Notification', {
+            notification_type: 'permission_prompt',
+            message: 'Allow Bash?',
+        });
         manager.hook(pane.id, 'per-spawn-secret', 'PostToolUse', { tool_name: 'Bash', agent_id: 'a1' });
         expect(view(manager, pane.id).status).toBe('working');
     });

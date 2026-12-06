@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { accessSync, constants } from 'node:fs';
 import { delimiter, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AdapterId, AdapterInfo, Pane, PaneKind, StatusSource } from '@voltran/shared';
+import type { AdapterId, AdapterInfo, NotesScope, Pane, PaneKind, StatusSource } from '@voltran/shared';
 import { userStatusLine } from './statusline.ts';
 import { isClaudeSessionId } from './transcripts.ts';
 
@@ -20,6 +20,26 @@ export interface LaunchContext {
     baseEnv: NodeJS.ProcessEnv;
     notesFile: string | null;
     notesGuide: string | null;
+    projectNotesFile: string | null;
+    projectNotesGuide: string | null;
+}
+
+export interface NotesPaths {
+    scope: NotesScope;
+    file: string;
+    guide: string;
+}
+
+// The notes a pane's agent is told about: its own, then its project's.
+export function notesOf(context: LaunchContext): NotesPaths[] {
+    const notes: NotesPaths[] = [];
+    if (context.notesFile && context.notesGuide) {
+        notes.push({ scope: 'pane', file: context.notesFile, guide: context.notesGuide });
+    }
+    if (context.projectNotesFile && context.projectNotesGuide) {
+        notes.push({ scope: 'project', file: context.projectNotesFile, guide: context.projectNotesGuide });
+    }
+    return notes;
 }
 
 const SUBAGENT_VIEWER = fileURLToPath(new URL(`./subagent-view${extname(import.meta.url)}`, import.meta.url));
@@ -27,6 +47,8 @@ export const OPENCODE_PLUGIN = fileURLToPath(new URL('./opencode-plugin', import
 export const NOTES_HOOK = fileURLToPath(new URL('./notes-hook.sh', import.meta.url));
 export const STATUS_LINE = fileURLToPath(new URL('./statusline.sh', import.meta.url));
 export const STATUS_LINE_EVENT = 'StatusLine';
+export const TASK_SCRIPT = fileURLToPath(new URL('./task.sh', import.meta.url));
+export const TASKS_GUIDE = fileURLToPath(new URL('./tasks-guide.md', import.meta.url));
 
 interface AdapterDefinition {
     id: AdapterId;
@@ -51,9 +73,9 @@ const DEFINITIONS: AdapterDefinition[] = [
         resumable: true,
         reportsHooks: true,
         binary: 'claude',
-        launch: ({ pane, baseEnv, notesFile, notesGuide }) => {
-            const notes = notesFile && notesGuide ? { file: notesFile, guide: notesGuide } : null;
-            const args = ['--settings', JSON.stringify(claudeHookSettings(notes))];
+        launch: (context) => {
+            const { pane, baseEnv } = context;
+            const args = ['--settings', JSON.stringify(claudeHookSettings(notesOf(context)))];
             if (isClaudeSessionId(pane.agentSessionId)) {
                 args.push(pane.agentResumable ? '--resume' : '--session-id', pane.agentSessionId);
             }
@@ -70,11 +92,12 @@ const DEFINITIONS: AdapterDefinition[] = [
         resumable: true,
         reportsHooks: true,
         binary: 'opencode',
-        launch: ({ pane, baseEnv, notesFile, notesGuide }) => {
+        launch: (context) => {
+            const { pane, baseEnv } = context;
             const args = splitArgs(pane.command ?? '') ?? [];
             const subcommand = args[0] === 'mini' ? args.splice(0, 1) : [];
             const session = pane.agentSessionId ? ['--session', pane.agentSessionId] : [];
-            const instructions = notesFile && notesGuide ? [notesGuide, notesFile] : [];
+            const instructions = [...notesOf(context).flatMap((notes) => [notes.guide, notes.file]), TASKS_GUIDE];
             return {
                 file: 'opencode',
                 args: [...subcommand, '--standalone', ...session, ...args],
@@ -87,10 +110,19 @@ const DEFINITIONS: AdapterDefinition[] = [
         label: 'Codex',
         kind: 'agent',
         statusSource: 'heuristic',
-        resumable: false,
+        resumable: true,
         reportsHooks: true,
         binary: 'codex',
-        launch: () => ({ file: 'codex', args: codexHookArgs() }),
+        launch: ({ pane }) => ({
+            file: 'codex',
+            args: [
+                ...codexHookArgs(),
+                ...(pane.agentResumable && isCodexSessionId(pane.agentSessionId)
+                    ? ['resume', pane.agentSessionId]
+                    : []),
+                ...(splitArgs(pane.command ?? '') ?? []),
+            ],
+        }),
     },
     {
         id: 'antigravity',
@@ -157,6 +189,30 @@ const DEFINITIONS: AdapterDefinition[] = [
         binary: null,
         launch: () => {
             throw new Error('a changes pane runs no process');
+        },
+    },
+    {
+        id: 'editor',
+        label: 'Editor',
+        kind: 'page',
+        statusSource: 'process',
+        resumable: false,
+        reportsHooks: false,
+        binary: null,
+        launch: () => {
+            throw new Error('an editor pane runs no process');
+        },
+    },
+    {
+        id: 'tasks',
+        label: 'Tasks',
+        kind: 'page',
+        statusSource: 'process',
+        resumable: false,
+        reportsHooks: false,
+        binary: null,
+        launch: () => {
+            throw new Error('a tasks pane runs no process');
         },
     },
 ];
@@ -248,8 +304,65 @@ export function opencodeArgsProblem(text: string): string | null {
     return ownedFlagProblem(args, OPENCODE_OWNED_FLAGS);
 }
 
+export const isCodexSessionId = (value: unknown): value is string =>
+    typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+
+export function codexArgsProblem(text: string): string | null {
+    const args = splitArgs(text);
+    if (!args) {
+        return 'the Codex arguments have an unterminated quote';
+    }
+    const owned = ownedFlagProblem(args, ['--cd', '-C', '--worktree', '--remote', '--cloud', '--last']);
+    if (owned) {
+        return owned;
+    }
+    const values = [
+        '--model',
+        '-m',
+        '--profile',
+        '-p',
+        '--sandbox',
+        '-s',
+        '--ask-for-approval',
+        '-a',
+        '--config',
+        '-c',
+        '--enable',
+        '--disable',
+        '--local-provider',
+        '--add-dir',
+    ];
+    for (let index = 0; index < args.length; index++) {
+        const arg = args[index];
+        const flag = arg.split('=')[0];
+        if (!arg.startsWith('-') || arg === '--') {
+            return 'Codex panes take options only; send prompts in the pane and run subcommands as a command';
+        }
+        if (/^-C.+/.test(arg)) {
+            return '-C is set by Voltran';
+        }
+        const shortValue = values.find((value) => value.length === 2 && arg.startsWith(value) && arg.length > 2);
+        if (values.includes(flag) || shortValue) {
+            const value = shortValue
+                ? arg.slice(2)
+                : arg.includes('=')
+                  ? arg.slice(arg.indexOf('=') + 1)
+                  : args[++index];
+            if (!value) {
+                return `${flag} needs a value`;
+            }
+            if ((flag === '--config' || arg.startsWith('-c')) && /^\s*hooks(?:\s*[.=]|\s*$)/.test(value)) {
+                return 'hooks are set by Voltran';
+            }
+        }
+    }
+    return null;
+}
+
 function ownedFlagProblem(args: string[], flags: string[]): string | null {
-    const owned = args.find((arg) => flags.some((flag) => arg === flag || (flag.startsWith('--') && arg.startsWith(`${flag}=`))));
+    const owned = args.find((arg) =>
+        flags.some((flag) => arg === flag || (flag.startsWith('--') && arg.startsWith(`${flag}=`))),
+    );
     return owned ? `${owned.split('=')[0]} is set by Voltran` : null;
 }
 
@@ -326,14 +439,19 @@ const END = '__VOLTRAN_PATH_END__';
 // pyenv or ~/.local/bin are only on the PATH the user's interactive login shell builds.
 export function resolveShellPath(shell: string, fallback: string, timeoutMs = 5000): Promise<string> {
     return new Promise((resolvePath) => {
-        execFile(shell, ['-ilc', `printf '%s%s%s' '${START}' "$PATH" '${END}'`], { timeout: timeoutMs }, (error, stdout) => {
-            if (error) {
-                resolvePath(fallback);
-                return;
-            }
-            const match = stdout.match(new RegExp(`${START}(.*)${END}`, 's'));
-            resolvePath(match?.[1] ? match[1] : fallback);
-        });
+        execFile(
+            shell,
+            ['-ilc', `printf '%s%s%s' '${START}' "$PATH" '${END}'`],
+            { timeout: timeoutMs },
+            (error, stdout) => {
+                if (error) {
+                    resolvePath(fallback);
+                    return;
+                }
+                const match = stdout.match(new RegExp(`${START}(.*)${END}`, 's'));
+                resolvePath(match?.[1] ? match[1] : fallback);
+            },
+        );
     });
 }
 
@@ -368,10 +486,16 @@ const SESSION_SCOPED_ENV = [
     'VOLTRAN_HOOK_HEADER',
     'VOLTRAN_URL',
     'VOLTRAN_NOTES',
+    'VOLTRAN_PROJECT_NOTES',
     'VOLTRAN_STATUSLINE',
+    'VOLTRAN_TASK',
 ];
 
-export function childEnv(base: NodeJS.ProcessEnv, path: string, extra: Record<string, string> = {}): Record<string, string> {
+export function childEnv(
+    base: NodeJS.ProcessEnv,
+    path: string,
+    extra: Record<string, string> = {},
+): Record<string, string> {
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(base)) {
         if (value === undefined || key.startsWith('npm_') || SESSION_SCOPED_ENV.includes(key)) {
@@ -467,30 +591,36 @@ export function codexHookArgs(): string[] {
 
 // Hooks must never slow down or block the agent: short curl timeout, no output, always exit 0.
 // The per-pane secret only authorizes status reports for that one pane. The notes hooks print the
-// pane's notes into Claude's context and refuse its edits while the user is typing in them. The
-// settings are built for each pane, because the rule that lets Claude edit its notes without asking
-// also opens that folder to its sandbox, and no pane may write another pane's notes.
-export function claudeHookSettings(notes: { file: string; guide: string } | null): object {
+// pane's notes and its project's into Claude's context and refuse its edits while the user is typing
+// in them. The settings are built for each pane, because the rule that lets Claude edit its notes
+// without asking also opens that folder to its sandbox, and no pane may write another pane's notes
+// or another project's.
+export function claudeHookSettings(notes: NotesPaths[]): object {
     const hooks: Record<string, unknown[]> = {};
     for (const event of CLAUDE_HOOK_EVENTS) {
         hooks[event] = [{ hooks: [{ type: 'command', command: hookCommand(event), timeout: 5 }] }];
     }
     const statusLine = { type: 'command', command: `sh ${shellQuote(STATUS_LINE)}` };
-    if (!notes) {
+    const tasksGuide = {
+        hooks: [{ type: 'command', command: `cat ${shellQuote(TASKS_GUIDE)}; exit 0`, timeout: 5 }],
+    };
+    if (notes.length === 0) {
+        hooks.SessionStart.push(tasksGuide);
         return { hooks, statusLine };
     }
-    const notesHook = (mode: string): object => ({
+    const notesHook = (mode: string, { scope, guide }: NotesPaths): object => ({
         type: 'command',
-        command: `sh ${shellQuote(NOTES_HOOK)} ${mode} ${shellQuote(notes.guide)}; exit 0`,
+        command: `sh ${shellQuote(NOTES_HOOK)} ${mode} ${scope} ${shellQuote(guide)}; exit 0`,
         timeout: 5,
     });
-    hooks.SessionStart.push({ hooks: [notesHook('session-start')] });
-    hooks.UserPromptSubmit.push({ hooks: [notesHook('prompt')] });
-    hooks.PreToolUse.push({ matcher: 'Edit|Write', hooks: [notesHook('pre-tool-use')] });
-    const folder = dirname(notes.file);
+    hooks.SessionStart.push({ hooks: notes.map((each) => notesHook('session-start', each)) }, tasksGuide);
+    hooks.UserPromptSubmit.push({ hooks: notes.map((each) => notesHook('prompt', each)) });
+    hooks.PreToolUse.push({ matcher: 'Edit|Write', hooks: notes.map((each) => notesHook('pre-tool-use', each)) });
     return {
         hooks,
         statusLine,
-        permissions: { allow: [`Read(/${folder}/**)`, `Edit(/${folder}/**)`] },
+        permissions: {
+            allow: notes.flatMap(({ file }) => [`Read(/${dirname(file)}/**)`, `Edit(/${dirname(file)}/**)`]),
+        },
     };
 }
