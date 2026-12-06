@@ -86,6 +86,7 @@ import { NOTES_GUIDE, NotesRefused, NotesStore, PROJECT_NOTES_GUIDE } from './no
 import { Pairing, type PairingOptions } from './pairing.ts';
 import { PaneManager } from './panes.ts';
 import { PushDevices, PushNotifier, type PushNotifierOptions } from './push.ts';
+import type { WaitReason } from './status.ts';
 import { mergeUsage } from './statusline.ts';
 import type { Store } from './store.ts';
 import { TaskBoard, TaskRefused } from './tasks.ts';
@@ -308,7 +309,7 @@ export class Hub {
             baseEnv: options.baseEnv,
             onChange: () => this.scheduleBroadcast(),
             onPaneRecord: (pane) => this.store.updatePane(pane.id, pane),
-            onAttention: (pane, status, body) => this.attention(pane, status, body),
+            onAttention: (pane, status, body, waitsFor) => this.attention(pane, status, body, waitsFor),
             onExit: (pane, exitCode) => this.exited(pane, exitCode),
             onUserInput: () => this.push.userInput(),
             onStatus: (pane, previous, change) =>
@@ -1509,7 +1510,7 @@ export class Hub {
         });
     }
 
-    private attention(pane: Pane, status: AttentionStatus, body: string): void {
+    private attention(pane: Pane, status: AttentionStatus, body: string, waitsFor?: WaitReason): void {
         const session = this.store.getSession(pane.sessionId);
         if (!session) {
             return;
@@ -1523,7 +1524,15 @@ export class Hub {
             title: session.title,
             body: text,
         });
-        this.push.attention({ paneId: pane.id, status, sessionTitle: session.title, body: text });
+        this.push.attention({
+            paneId: pane.id,
+            status,
+            projectName: this.store.getProject(session.projectId)?.name ?? '',
+            agent: this.adapters.find((adapter) => adapter.id === pane.adapter)?.label ?? pane.title,
+            sessionTitle: session.title,
+            waitsFor,
+            body: text,
+        });
     }
 
     async sessionChanges(id: string): Promise<SessionChanges> {

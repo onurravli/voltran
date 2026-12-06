@@ -194,11 +194,16 @@ answer, retried only the next day. `skipReason` turns it off for `updates.check:
 sends one Web Push message per batch to each paired phone after `push.delaySeconds`, but only for
 panes whose status has not changed and only if no pane got user input since (`onUserInput` from
 `PaneManager.input`), at most one a minute. `pushMessage` decides what leaves the computer from
-`push.content`; `minimal` must name no session, pane or command. `webpush.ts` is RFC 8291
+`push.content`; `minimal` must name no project, session, pane or command, and `context` adds names
+and `StatusChange.waitsFor` (question, plan, or permission with a tool name a status mapper checked)
+but never the agent's words. `webpush.ts` is RFC 8291
 encryption and RFC 8292 VAPID with no dependency (the RFC's example is a test vector);
 `validSubscription` allows only the browsers' push hosts, because the daemon posts to whatever URL a
 subscription names. `PushDevices` keeps endpoints and the VAPID key in `~/.voltran/push` (0600);
-windows only get `PushDeviceView`. A 404 or 410 from the push service drops the phone.
+windows only get `PushDeviceView`. A 404 or 410 from the push service drops the phone. The CLI
+starts the daemon with `DAEMON_NODE_FLAGS` (`--use-system-ca`), so a VPN or proxy that inspects TLS
+with a root the system trusts does not break sending; a certificate error still left becomes
+`TLS_INSPECTION`, and `pushServiceCheck` in `voltran doctor` tells the two cases apart.
 `pairing.ts` (`Pairing`, macOS only) makes a CA for one pairing with `openssl`, name-constrained to
 the LAN address (`lanNetwork` skips VPN tunnels), deletes its key after it signs the listener's
 certificate, and writes a `.mobileconfig` and a `.webloc` to `~/.voltran/push/pairing` for AirDrop.

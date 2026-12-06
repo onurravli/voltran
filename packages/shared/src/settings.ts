@@ -2,7 +2,7 @@ import type { AttentionStatus } from './types.ts';
 
 export type Appearance = 'system' | 'dark' | 'light';
 export type SidebarPosition = 'left' | 'right';
-export type PushContent = 'minimal' | 'titles' | 'full';
+export type PushContent = 'minimal' | 'context' | 'full';
 export type LineNumbers = 'on' | 'relative' | 'off';
 export type CursorStyle = 'line' | 'block' | 'underline';
 export type CursorBlinking = 'blink' | 'smooth' | 'phase' | 'expand' | 'solid';
@@ -76,7 +76,7 @@ export interface SettingsState {
 
 export const APPEARANCES: readonly Appearance[] = ['system', 'dark', 'light'];
 export const SIDEBAR_POSITIONS: readonly SidebarPosition[] = ['left', 'right'];
-export const PUSH_CONTENTS: readonly PushContent[] = ['minimal', 'titles', 'full'];
+export const PUSH_CONTENTS: readonly PushContent[] = ['minimal', 'context', 'full'];
 export const PUSH_EVENTS: readonly AttentionStatus[] = ['needs-input', 'done', 'exited'];
 export const MAX_PUSH_DELAY_SECONDS = 3600;
 export const LINE_NUMBERS: readonly LineNumbers[] = ['on', 'relative', 'off'];
@@ -156,7 +156,7 @@ export const DEFAULT_SETTINGS: Settings = {
         autoSaveDelay: 1000,
     },
     git: { pullRequests: true },
-    push: { enabled: true, events: ['needs-input'], content: 'minimal', delaySeconds: 30 },
+    push: { enabled: true, events: ['needs-input'], content: 'context', delaySeconds: 30 },
     updates: { check: true },
     autoAgenticViewEnabled: false,
 };

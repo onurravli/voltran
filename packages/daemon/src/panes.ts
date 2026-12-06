@@ -21,7 +21,14 @@ import {
 } from './adapters.ts';
 import { safeEqual } from './security.ts';
 import { findCodexSession } from './codex-session.ts';
-import { ActivityTracker, claudeTransition, codexTransition, OpencodeStatus, type StatusChange } from './status.ts';
+import {
+    ActivityTracker,
+    claudeTransition,
+    codexTransition,
+    OpencodeStatus,
+    type StatusChange,
+    type WaitReason,
+} from './status.ts';
 import { SubagentTracker, type SubagentLocation, type SubagentTranscript } from './subagents.ts';
 import {
     findClaudeTranscript,
@@ -78,7 +85,7 @@ export interface PaneManagerOptions {
     baseEnv: NodeJS.ProcessEnv;
     onChange: () => void;
     onPaneRecord: (pane: Pane) => void;
-    onAttention: (pane: Pane, status: AttentionStatus, body: string) => void;
+    onAttention: (pane: Pane, status: AttentionStatus, body: string, waitsFor?: WaitReason) => void;
     onExit?: (pane: Pane, exitCode: number) => void;
     onUserInput?: () => void;
     onStatus?: (pane: Pane, previous: PaneStatus, change: StatusChange) => void;
@@ -835,7 +842,7 @@ export class PaneManager {
         }
         this.options.onChange();
         if (previous !== change.status && isAttention(change.status)) {
-            this.options.onAttention(runtime.pane, change.status, change.detail ?? '');
+            this.options.onAttention(runtime.pane, change.status, change.detail ?? '', change.waitsFor);
         }
         if (previous !== change.status) {
             this.options.onStatus?.(runtime.pane, previous, change);

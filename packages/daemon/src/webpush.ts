@@ -41,6 +41,21 @@ const PUSH_HOSTS = [
     /^[a-z0-9-]+\.notify\.windows\.com$/,
 ];
 
+// What Node reports when a VPN or company proxy inspects TLS with a root Node does not trust.
+const CERTIFICATE_ERRORS = new Set([
+    'SELF_SIGNED_CERT_IN_CHAIN',
+    'DEPTH_ZERO_SELF_SIGNED_CERT',
+    'UNABLE_TO_GET_ISSUER_CERT',
+    'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+    'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+    'CERT_UNTRUSTED',
+]);
+
+export const isCertificateError = (code: unknown): boolean => typeof code === 'string' && CERTIFICATE_ERRORS.has(code);
+
+export const TLS_INSPECTION =
+    'A VPN or proxy on this computer inspects TLS with a certificate the system does not trust; run `voltran doctor`';
+
 const fromBase64Url = (text: string): Buffer => Buffer.from(text, 'base64url');
 
 export function validSubscription(raw: unknown): PushSubscription | null {

@@ -52,7 +52,7 @@ describe('parseSettings', () => {
                 autoSaveDelay: 500,
             },
             git: { pullRequests: false },
-            push: { enabled: false, events: ['needs-input', 'exited'], content: 'titles', delaySeconds: 0 },
+            push: { enabled: false, events: ['needs-input', 'exited'], content: 'context', delaySeconds: 0 },
             updates: { check: false },
             autoAgenticViewEnabled: true,
         };
@@ -169,14 +169,14 @@ describe('parseSettings', () => {
         expect(settings.push).toEqual(DEFAULT_SETTINGS.push);
         expect(problems).toEqual([
             '"push.events" must be a list of "needs-input", "done" or "exited", each at most once',
-            '"push.content" must be "minimal", "titles" or "full"',
+            '"push.content" must be "minimal", "context" or "full"',
             '"push.delaySeconds" must be a whole number of seconds from 0 to 3600',
         ]);
         expect(parseSettings({ push: { events: [] } }).settings.push.events).toEqual([]);
         expect(DEFAULT_SETTINGS.push).toEqual({
             enabled: true,
             events: ['needs-input'],
-            content: 'minimal',
+            content: 'context',
             delaySeconds: 30,
         });
     });

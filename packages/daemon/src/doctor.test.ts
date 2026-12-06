@@ -3,7 +3,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfig } from './config.ts';
-import { daemonCheck, homeCheck, redactHome, updatesCheck, versionAtLeast } from './doctor.ts';
+import {
+    daemonCheck,
+    homeCheck,
+    pushServiceCheck,
+    redactHome,
+    type TlsProbe,
+    updatesCheck,
+    versionAtLeast,
+} from './doctor.ts';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -127,5 +135,48 @@ describe('updatesCheck', () => {
         });
         expect(asked).toBe(false);
         rmSync(root, { recursive: true, force: true });
+    });
+});
+
+describe('pushServiceCheck', () => {
+    const endpoint = 'https://web.push.apple.com/QGuQyavXutnMH6';
+    const probe =
+        (own: string | null, withSystem: string | null): TlsProbe =>
+        async (_host, ca) =>
+            ca ? withSystem : own;
+
+    it('asks nothing while no phone is paired', async () => {
+        const asked: string[] = [];
+        const result = await pushServiceCheck([], async (host) => {
+            asked.push(host);
+            return null;
+        });
+        expect(result).toEqual({ name: 'Push service', status: 'off', detail: 'no phone paired' });
+        expect(asked).toEqual([]);
+    });
+
+    it('names only the host, and says whether the daemon gets through', async () => {
+        expect(await pushServiceCheck([endpoint, endpoint], probe(null, null), [])).toEqual({
+            name: 'Push service',
+            status: 'ok',
+            detail: 'reaches web.push.apple.com',
+        });
+        expect((await pushServiceCheck([endpoint], probe('ECONNREFUSED', null), [])).detail).toBe(
+            'cannot reach web.push.apple.com (ECONNREFUSED); a VPN or firewall may block it',
+        );
+    });
+
+    it('tells TLS inspection the system trusts from one it does not', async () => {
+        const trusted = await pushServiceCheck([endpoint], probe('SELF_SIGNED_CERT_IN_CHAIN', null), ['root']);
+        expect(trusted.status).toBe('ok');
+        expect(trusted.detail).toContain('through TLS inspection');
+        const untrusted = await pushServiceCheck(
+            [endpoint],
+            probe('UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY'),
+            ['root'],
+        );
+        expect(untrusted.status).toBe('warn');
+        expect(untrusted.detail).toContain('a VPN or proxy inspects TLS');
+        expect(untrusted.detail).not.toContain('QGuQ');
     });
 });

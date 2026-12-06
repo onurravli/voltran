@@ -279,14 +279,17 @@ Management): notifications keep working without it.
 
 A notification goes out when a pane still needs you `push.delaySeconds` (30) seconds later and you
 have not typed in any pane meanwhile; panes that need you together go out as one message, at most
-one a minute. By default it says only that something needs you; the dialog can add session titles,
-or titles and what the agent asks, which may include a command. `voltran notify test` sends a test to
-every paired phone. Pairing needs macOS; sending works everywhere.
+one a minute. By default it names the project, the agent, the session and what kind of answer it
+waits for, such as "checkout · Claude wants to use Bash", and nothing the agent wrote. The dialog
+can cut that down to only that something needs you, or add what the agent says, which may include a
+command. `voltran notify test` sends a test to every paired phone. Pairing needs macOS; sending works everywhere.
 
 There is no Voltran server and no account. The daemon encrypts each message for your phone alone
-and hands it to Apple's push service, which delivers it without being able to read it. Behind a
-company proxy that inspects TLS, sending may fail, and the proxy sees that a notification went out
-but not what it says.
+and hands it to Apple's push service, which delivers it without being able to read it. Only pairing needs
+the phone and the computer on the same network: after that the phone gets notifications anywhere,
+and the computer only needs to reach Apple, through a VPN too. The daemon trusts the certificates
+your system trusts, so a company proxy that inspects TLS does not stop it (the proxy sees that a
+notification went out, not what it says); `voltran doctor` checks the way to the push service.
 
 ### Usage limits
 
@@ -517,7 +520,7 @@ the default app**, it opens in your system's editor instead. The file takes comm
     "push": {
         "enabled": true,               // notify paired phones
         "events": ["needs-input"],     // also "done" and "exited"
-        "content": "minimal",          // "minimal", "titles" or "full"
+        "content": "context",          // "minimal", "context" or "full"
         "delaySeconds": 30             // how long a pane waits before your phone hears of it
     },
     "autoAgenticViewEnabled": false    // open the agents view when an agent delegates

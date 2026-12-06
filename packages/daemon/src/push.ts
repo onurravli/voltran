@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { STATUS_LABEL, type AttentionStatus, type PushDeviceView, type Settings } from '@voltran/shared';
+import type { AttentionStatus, PushDeviceView, Settings } from '@voltran/shared';
 import { replaceFile } from './files.ts';
-import { oneLine, withoutControls } from './status.ts';
+import { oneLine, withoutControls, type WaitReason } from './status.ts';
 import {
+    TLS_INSPECTION,
     generateVapidKeys,
+    isCertificateError,
     sendPush,
     validSubscription,
     type PushSender,
@@ -20,7 +22,10 @@ export interface PushDevice extends PushDeviceView {
 export interface PushAttention {
     paneId: string;
     status: AttentionStatus;
+    projectName: string;
+    agent: string;
     sessionTitle: string;
+    waitsFor?: WaitReason;
     body: string;
 }
 
@@ -164,7 +169,35 @@ export class PushDevices {
 const counted = (count: number, one: string, many: string): string =>
     count === 1 ? one : many.replace('#', String(count));
 
-// What leaves the computer depends on push.content: "minimal" names no session, pane or command.
+function happened(item: PushAttention): string {
+    const agent = oneLine(item.agent, 40) ?? 'An agent';
+    if (item.status === 'done') {
+        return `${agent} finished`;
+    }
+    if (item.status === 'exited') {
+        return `${agent} exited`;
+    }
+    switch (item.waitsFor?.kind) {
+        case 'question':
+            return `${agent} has a question`;
+        case 'plan':
+            return `${agent} has a plan for you`;
+        case 'permission':
+            return item.waitsFor.tool ? `${agent} wants to use ${item.waitsFor.tool}` : `${agent} asks for permission`;
+        default:
+            return `${agent} needs you`;
+    }
+}
+
+function contextLine(item: PushAttention, withProject: boolean, content: PushSettings['content']): string {
+    const project = withProject ? oneLine(item.projectName, 60) : null;
+    const session = oneLine(item.sessionTitle, MAX_LINE);
+    const words = content === 'full' ? oneLine(item.body, MAX_LINE) : null;
+    return oneLine([project, happened(item), session, words].filter(Boolean).join(' · '), MAX_LINE * 2) ?? '';
+}
+
+// What leaves the computer depends on push.content: "minimal" names no project, session, pane or
+// command, and "context" adds names and what kind of answer a pane waits for, never the agent's words.
 export function pushMessage(items: PushAttention[], content: PushSettings['content']): PushMessage {
     if (content === 'minimal') {
         const count = (status: AttentionStatus): number => items.filter((item) => item.status === status).length;
@@ -177,14 +210,25 @@ export function pushMessage(items: PushAttention[], content: PushSettings['conte
         ].filter(Boolean);
         return { title: 'Voltran', body: parts.join(' · '), tag: 'attention' };
     }
-    const lines = items.slice(0, MAX_LINES).map((item) => {
-        const head = `${STATUS_LABEL[item.status]}: ${item.sessionTitle}`;
-        return oneLine(content === 'full' && item.body ? `${head} — ${item.body}` : head, MAX_LINE) ?? '';
-    });
+    if (items.length === 1) {
+        const [item] = items;
+        const project = oneLine(item.projectName, 60);
+        const body = [oneLine(item.sessionTitle, MAX_LINE), content === 'full' ? oneLine(item.body, MAX_LINE) : null];
+        return {
+            title: project ? `${project} · ${happened(item)}` : happened(item),
+            body: body.filter(Boolean).join('\n'),
+            tag: 'attention',
+        };
+    }
+    const waiting = items.filter((item) => item.status === 'needs-input').length;
+    const projects = new Set(items.map((item) => item.projectName));
+    const lines = items.slice(0, MAX_LINES).map((item) => contextLine(item, projects.size > 1, content));
     if (items.length > MAX_LINES) {
         lines.push(`and ${items.length - MAX_LINES} more`);
     }
-    return { title: 'Voltran', body: lines.join('\n'), tag: 'attention' };
+    const scope = projects.size === 1 ? oneLine(items[0].projectName, 60) : null;
+    const headline = waiting ? counted(waiting, '1 agent needs you', '# agents need you') : `${items.length} updates`;
+    return { title: scope ? `${scope} · ${headline}` : headline, body: lines.join('\n'), tag: 'attention' };
 }
 
 export interface PushNotifierOptions {
@@ -290,6 +334,14 @@ export class PushNotifier {
                         try {
                             ({ status } = await this.send(device.subscription, message, vapid));
                         } catch (error) {
+                            const cause = error instanceof Error ? error.cause : undefined;
+                            if (isCertificateError((cause as NodeJS.ErrnoException | undefined)?.code)) {
+                                this.options.devices.record(device.id, {
+                                    lastSentAt: device.lastSentAt,
+                                    lastError: TLS_INSPECTION,
+                                });
+                                return;
+                            }
                             const reason = withoutControls(
                                 error instanceof Error
                                     ? error.cause instanceof Error

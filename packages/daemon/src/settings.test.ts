@@ -146,7 +146,7 @@ describe('SettingsFile', () => {
                 autoSaveDelay: 500,
             },
             git: { pullRequests: false },
-            push: { enabled: false, events: ['needs-input', 'done'], content: 'titles', delaySeconds: 90 },
+            push: { enabled: false, events: ['needs-input', 'done'], content: 'context', delaySeconds: 90 },
             updates: { check: false },
             autoAgenticViewEnabled: true,
         };

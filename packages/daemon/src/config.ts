@@ -115,3 +115,7 @@ export function readOrCreateToken(config: Config): string {
     }
     return writeNewToken(config);
 }
+
+// A VPN or company proxy that inspects TLS signs with a root only the system trusts, and Node trusts
+// only its own roots: without this every push to a phone and every update check fails behind one.
+export const DAEMON_NODE_FLAGS = ['--use-system-ca'];

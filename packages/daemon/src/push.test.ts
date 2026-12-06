@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, type AttentionStatus, type Settings } from '@voltran/shared';
 import { PushDevices, PushNotifier, pushMessage, type PushAttention } from './push.ts';
-import type { PushSubscription } from './webpush.ts';
+import { TLS_INSPECTION, type PushSubscription } from './webpush.ts';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -33,7 +33,17 @@ const item = (
     status: AttentionStatus = 'needs-input',
     sessionTitle = 'Refactor billing',
     body = 'Claude: Bash wants to run `deploy --token abc`',
-): PushAttention => ({ paneId, status, sessionTitle, body });
+    extra: Partial<PushAttention> = {},
+): PushAttention => ({
+    paneId,
+    status,
+    projectName: 'checkout',
+    agent: 'Claude',
+    sessionTitle,
+    waitsFor: { kind: 'permission', tool: 'Bash' },
+    body,
+    ...extra,
+});
 
 describe('PushDevices', () => {
     it('keeps devices and the VAPID key private and survives a restart', () => {
@@ -100,26 +110,56 @@ describe('pushMessage', () => {
         });
     });
 
-    it('names sessions only when content is titles', () => {
-        const message = pushMessage([item('a')], 'titles');
-        expect(message.body).toBe('Needs input: Refactor billing');
-        expect(message.body).not.toContain('deploy');
+    it('says who waits for what, and nothing the agent wrote, when content is context', () => {
+        const message = pushMessage([item('a')], 'context');
+        expect(message).toEqual({
+            title: 'checkout · Claude wants to use Bash',
+            body: 'Refactor billing',
+            tag: 'attention',
+        });
+        expect(JSON.stringify(message)).not.toContain('deploy');
     });
 
-    it('adds what the pane reported when content is full, on one clipped line', () => {
+    it('names each kind of wait', () => {
+        const title = (extra: Partial<PushAttention>, status: AttentionStatus = 'needs-input'): string =>
+            pushMessage([item('a', status, 'Refactor billing', '', extra)], 'context').title;
+        expect(title({ waitsFor: { kind: 'question' } })).toBe('checkout · Claude has a question');
+        expect(title({ waitsFor: { kind: 'plan' } })).toBe('checkout · Claude has a plan for you');
+        expect(title({ waitsFor: { kind: 'permission' } })).toBe('checkout · Claude asks for permission');
+        expect(title({ waitsFor: undefined, agent: 'Codex' })).toBe('checkout · Codex needs you');
+        expect(title({}, 'done')).toBe('checkout · Claude finished');
+        expect(title({ projectName: '' }, 'exited')).toBe('Claude exited');
+    });
+
+    it('adds what the pane reported when content is full, clipped and without controls', () => {
         const message = pushMessage(
             [item('a', 'needs-input', 'Refactor billing', `Claude:\x07 ${'x'.repeat(300)}`)],
             'full',
         );
-        expect(message.body.startsWith('Needs input: Refactor billing — Claude: xxx')).toBe(true);
+        expect(message.title).toBe('checkout · Claude wants to use Bash');
+        const [session, words] = message.body.split('\n');
+        expect(session).toBe('Refactor billing');
+        expect(words.startsWith('Claude: xxx')).toBe(true);
         expect(message.body).not.toContain('\x07');
-        expect(message.body.length).toBeLessThanOrEqual(140);
+        expect(words.length).toBeLessThanOrEqual(140);
+    });
+
+    it('sums up several panes and names the project once when they share it', () => {
+        const message = pushMessage(
+            [item('a'), item('b', 'done', 'Fix flaky total', '', { waitsFor: undefined })],
+            'context',
+        );
+        expect(message.title).toBe('checkout · 1 agent needs you');
+        expect(message.body).toBe('Claude wants to use Bash · Refactor billing\nClaude finished · Fix flaky total');
+        const mixed = pushMessage([item('a'), item('b', 'needs-input', 'Ship', '', { projectName: 'web' })], 'context');
+        expect(mixed.title).toBe('2 agents need you');
+        expect(mixed.body.split('\n')[1]).toBe('web · Claude wants to use Bash · Ship');
     });
 
     it('lists at most four panes', () => {
         const message = pushMessage(
             ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => item(id)),
-            'titles',
+            'context',
         );
         expect(message.body.split('\n')).toHaveLength(5);
         expect(message.body.endsWith('and 2 more')).toBe(true);
@@ -139,7 +179,7 @@ describe('PushNotifier', () => {
         let answer = 201;
         const notifier = new PushNotifier({
             devices,
-            settings: () => ({ ...DEFAULT_SETTINGS.push, ...overrides }),
+            settings: () => ({ ...DEFAULT_SETTINGS.push, content: 'minimal', ...overrides }),
             pending: (paneId, wanted) => status(paneId) === wanted,
             onChange: () => undefined,
             now: () => Date.now(),
@@ -297,5 +337,27 @@ describe('PushNotifier', () => {
         refused.answer(201);
         await refused.notifier.test();
         expect(refused.devices.views()[0]).toMatchObject({ lastError: null, lastSentAt: expect.any(Number) });
+    });
+
+    it('names TLS inspection when the push service answers with a certificate nobody here trusts', async () => {
+        const devices = new PushDevices(tempDir());
+        devices.vapid();
+        devices.add(subscription('a'), 'iPhone');
+        const notifier = new PushNotifier({
+            devices,
+            settings: () => DEFAULT_SETTINGS.push,
+            pending: () => true,
+            onChange: () => undefined,
+            send: async () => {
+                throw new TypeError('fetch failed', {
+                    cause: Object.assign(new Error('self-signed certificate in certificate chain'), {
+                        code: 'SELF_SIGNED_CERT_IN_CHAIN',
+                    }),
+                });
+            },
+        });
+        cleanups.push(() => notifier.close());
+        await notifier.test();
+        expect(devices.views()[0].lastError).toBe(TLS_INSPECTION);
     });
 });

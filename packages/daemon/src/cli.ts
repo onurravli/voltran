@@ -15,6 +15,7 @@ import {
 } from '@voltran/shared';
 import { resolveShellPath } from './adapters.ts';
 import {
+    DAEMON_NODE_FLAGS,
     DEV_WEB_PORT,
     REPO_ROOT,
     ensureHome,
@@ -142,7 +143,7 @@ function ensureUiBuilt(config: Config): void {
 
 export function startDaemonProcess(config: Config): void {
     const log = openSync(privateFile(config.logFile), 'a');
-    const child = spawn(process.execPath, [DAEMON_ENTRY], {
+    const child = spawn(process.execPath, [...DAEMON_NODE_FLAGS, DAEMON_ENTRY], {
         cwd: config.home,
         detached: true,
         stdio: ['ignore', log, log],

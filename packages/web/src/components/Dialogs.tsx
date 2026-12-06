@@ -535,8 +535,8 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
 
 const PUSH_CONTENT_LABELS: Record<PushContent, string> = {
     minimal: 'Only that something needs you',
-    titles: 'Session titles',
-    full: 'Session titles and what the agent asks',
+    context: 'Project, agent, session and what it waits for',
+    full: 'All that and what the agent says',
 };
 
 function deviceStatus(device: PushDeviceView): string {
