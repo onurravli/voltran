@@ -337,6 +337,8 @@ export interface AppState {
 // What a window may know about paired phones: never the push endpoint or its keys.
 export interface PushDeviceView {
     id: string;
+    // A home-screen web app, or the optional iOS app.
+    kind: 'web' | 'app';
     name: string;
     pairedAt: number;
     lastSentAt: number | null;
@@ -346,6 +348,12 @@ export interface PushDeviceView {
 export interface PushPairingView {
     expiresAt: number;
     fingerprint: string;
+}
+
+// The pairing of the optional iOS app: a link its camera reads from a QR code, once.
+export interface AppPairingView {
+    expiresAt: number;
+    link: string;
 }
 
 export interface PushState {

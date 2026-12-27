@@ -10,7 +10,9 @@ import {
     type CreateSessionBody,
     type PaneSpec,
     type Project,
+    type AppPairingView,
     type PushPairingView,
+    qrTerminal,
     type PushState,
 } from '@voltran/shared';
 import { resolveShellPath } from './adapters.ts';
@@ -58,6 +60,9 @@ Usage:
   voltran notify [pair|test]           list paired phones, pair one (macOS) or send them a test notification
   voltran notify send <message> [--title <title>]
                                        send your own notification to every paired phone
+  voltran notify pair --app            pair the optional iOS app (push.iosApp) with a QR code
+  voltran notify apns <AuthKey.p8> --team <team id> [--key-id <key id>]
+                                       give the daemon the APNs key that iOS app was built with
   voltran doctor [--report]            check the installation; --report opens a bug report with the result
   voltran version                      print the installed version
 
@@ -563,6 +568,25 @@ async function signout(): Promise<void> {
     console.log('Signed out every window. `voltran up` signs this computer in again.');
 }
 
+export function apnsKeyArgs(args: string[]): { file: string; teamId: string; keyId: string } | null {
+    let file: string | undefined;
+    let teamId: string | undefined;
+    let keyId: string | undefined;
+    for (let index = 0; index < args.length; index++) {
+        if (args[index] === '--team') {
+            teamId = args[++index];
+        } else if (args[index] === '--key-id') {
+            keyId = args[++index];
+        } else if (file === undefined) {
+            file = args[index];
+        } else {
+            return null;
+        }
+    }
+    keyId ??= /AuthKey_([A-Z0-9]{10})\.p8$/.exec(file ?? '')?.[1];
+    return file && teamId && keyId ? { file, teamId, keyId } : null;
+}
+
 export function customNotification(args: string[]): { title?: string; body: string } | null {
     const words: string[] = [];
     let title: string | undefined;
@@ -586,9 +610,9 @@ async function notify(args: string[]): Promise<void> {
         console.error('voltran notify: the daemon is not running. Start it with `voltran up`.');
         process.exit(1);
     }
-    if (args[0] !== undefined && args[0] !== 'pair' && args[0] !== 'test' && args[0] !== 'send') {
+    if (args[0] !== undefined && !['pair', 'test', 'send', 'apns'].includes(args[0])) {
         console.error(
-            `voltran notify: unknown command "${args[0]}". Use \`voltran notify\`, \`voltran notify pair\`, \`voltran notify test\` or \`voltran notify send <message>\`.`,
+            `voltran notify: unknown command "${args[0]}". Use \`voltran notify\`, \`voltran notify pair [--app]\`, \`voltran notify test\`, \`voltran notify send <message>\` or \`voltran notify apns <AuthKey.p8>\`.`,
         );
         process.exit(1);
     }
@@ -604,6 +628,30 @@ async function notify(args: string[]): Promise<void> {
                 'voltran notify: the running daemon is older than this command. Run `voltran restart` first.',
             );
             process.exit(1);
+        }
+        if (args[0] === 'apns') {
+            const key = apnsKeyArgs(args.slice(1));
+            if (!key) {
+                console.error(
+                    'Usage: voltran notify apns <AuthKey_XXXXXXXXXX.p8> --team <team id> [--key-id <key id>]',
+                );
+                process.exit(1);
+            }
+            const saved = await api.request<{ keyId: string; teamId: string }>('PUT', '/api/push/apns', {
+                ...key,
+                key: readFileSync(key.file, 'utf8'),
+            });
+            console.log(`The daemon signs for the iOS app with key ${saved.keyId} of team ${saved.teamId}.`);
+            return;
+        }
+        if (args[0] === 'pair' && args[1] === '--app') {
+            const pairing = await api.request<AppPairingView>('POST', '/api/push/app-pairing');
+            console.log(qrTerminal(pairing.link));
+            console.log(
+                `Point the iPhone's Camera at the code and open the link in Voltran, until ${new Date(pairing.expiresAt).toLocaleTimeString()} on this network only.`,
+            );
+            console.log(`Or copy it to the phone and tap "Paste code" in the app:\n${pairing.link}`);
+            return;
         }
         if (args[0] === 'pair') {
             const pairing = await api.request<PushPairingView>('POST', '/api/push/pairing');

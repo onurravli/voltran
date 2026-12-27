@@ -210,6 +210,15 @@ the LAN address (`lanNetwork` skips VPN tunnels), deletes its key after it signs
 certificate, and writes a `.mobileconfig` and a `.webloc` to `~/.voltran/push/pairing` for AirDrop.
 The HTTPS listener on that address takes one subscription behind a single-use code and closes; the
 phone's home-screen app never talks to the daemon again, so the profile can be deleted right after.
+The optional iOS app (the private `voltran-ios` repository, built with the user's own Apple team) is
+behind `push.iosApp`, off by default: `Hub.requireIosApp` refuses its routes (`POST
+/api/push/app-pairing`, `PUT /api/push/apns`), `settingsChanged` closes an open pairing and
+`PushNotifier.deliver` skips app phones while it is off. `apns.ts` signs a provider token with the
+user's `.p8` key (`~/.voltran/push/apns.json`) and posts to Apple over HTTP/2; Apple can read an
+APNs payload, so `apnsPayload` sends a placeholder and the message sealed (AES-256-GCM, `seal`) with
+a per-phone key. `app-pairing.ts` (`AppPairing`) hands that key to the phone in a QR code
+(`shared/src/qr.ts`, `voltran notify pair --app`) and takes the device token back sealed with it over
+plain HTTP on the LAN. The seal's layout and purposes must match `Shared/Sealed.swift` in the app.
 
 **Diagnostics.** `daemon/src/doctor.ts` (`diagnose`) runs the checks behind `voltran doctor` and
 `GET /api/diagnostics`; `shared/src/diagnostics.ts` formats them and builds the pre-filled bug report
