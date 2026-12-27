@@ -58,6 +58,8 @@ describe('parseSettings', () => {
                 content: 'context',
                 delaySeconds: 0,
                 iosApp: true,
+                remoteAnswers: true,
+                remoteView: true,
             },
             updates: { check: false },
             autoAgenticViewEnabled: true,
@@ -185,6 +187,8 @@ describe('parseSettings', () => {
             content: 'context',
             delaySeconds: 30,
             iosApp: false,
+            remoteAnswers: false,
+            remoteView: false,
         });
     });
 

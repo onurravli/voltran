@@ -309,6 +309,24 @@ The daemon sends straight to Apple's push service, with no relay. Apple can read
 it carries only a placeholder and a box sealed with a key the QR code gave the phone; the app opens
 it on the phone.
 
+With `push.remoteAnswers` on as well, that app can answer Claude Code for you: allow or deny a tool,
+approve a plan or send Claude back to planning, and answer its questions, from the notification's
+buttons or the screen a tap opens (several questions, or one that takes several choices, only there). The dialog stays open in the terminal and the
+first answer counts. The phone can only choose one of the answers the daemon offers for a prompt that
+still waits: no text of its own, no "always allow" and no change of permission mode, and Allow and
+Approve need the phone unlocked. Answers travel sealed with the phone's key to a listener on your
+Wi-Fi or Ethernet address that is open only while a prompt waits, so this works on the computer's
+network only. `voltran answer` lists what waits and answers from the computer. A pane started before
+the setting was turned on needs a restart of its agent.
+
+With `push.remoteView` on, the app also reads from the computer: your projects, their open sessions,
+each pane's status, and a Claude Code pane's conversation (prompts, replies and the names of the tools
+used; no thinking and no tool output). It only reads: no route sends input to a pane or changes
+anything. A listener on your Wi-Fi or Ethernet address stays open for this while an app is paired, and
+every request and reply is sealed with that phone's key. The phone learns the address from the
+notifications it gets, so send one (`voltran notify send hello`) after turning the setting on or
+moving to another network.
+
 ### Usage limits
 
 With a Claude Pro or Max login, the bottom of the sidebar shows how much of your five-hour and weekly

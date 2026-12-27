@@ -31,6 +31,7 @@ import {
     type NotesMeta,
     type PaneNotes,
     type PaneView,
+    type PromptView,
     type ProjectFileList,
     type SavedFile,
     type ServerEvent,
@@ -56,6 +57,9 @@ echo "fake claude $*"
 settings=$2
 hook() { node -e 'const s=JSON.parse(process.argv[1]); process.stdout.write(s.hooks[process.argv[2]][Number(process.argv[3])].hooks[Number(process.argv[4] ?? 0)].command)' "$settings" "$1" "$2" "$3"; }
 printf '{"session_id":"7e57c1a0-0000-4000-8000-000000000001","prompt":"hi from fake claude"}' | sh -c "$(hook UserPromptSubmit 0)"
+case "$*" in *--permission-test*)
+    printf 'permission said: %s.\\n' "$(printf '{"tool_name":"Bash","tool_input":{"command":"rm -rf build"}}' | sh -c "$(hook PermissionRequest 0)")"
+;; esac
 case "$*" in *--notes-test*)
     sh -c "$(hook SessionStart 1)" < /dev/null
     call='{"session_id":"7e57c1a0-0000-4000-8000-000000000001","tool_name":"Write","tool_input":{"file_path":"'"$VOLTRAN_NOTES"'"}}'
@@ -928,6 +932,61 @@ describe('agent panes', () => {
         expect(existsSync(scrollback) ? readdirSync(scrollback).filter((file) => file.startsWith(paneId)) : []).toEqual(
             [],
         );
+    });
+
+    it("hold Claude's permission hook for an answer only while push.remoteAnswers is on", async () => {
+        const { body: state } = await api<AppState>('GET', '/api/state');
+        const run = async (): Promise<{
+            paneId: string;
+            sessionId: string;
+            output: () => string;
+            close: () => void;
+        }> => {
+            const { body: session } = await api<Session>('POST', '/api/sessions', {
+                projectId: state.projects[0].id,
+                title: 'permission',
+                panes: [{ adapter: 'claude', command: '--permission-test' }],
+            });
+            const paneId = session.layout?.type === 'pane' ? session.layout.paneId : '';
+            let output = '';
+            const socket = new WebSocket(`ws://127.0.0.1:${port}/ws/panes/${paneId}`, {
+                headers: { Authorization: `Bearer ${daemon.token}` },
+            });
+            socket.on('message', (data, isBinary) => {
+                if (isBinary) {
+                    output += data.toString();
+                }
+            });
+            await new Promise((resolveOpen) => socket.on('open', resolveOpen));
+            socket.send(JSON.stringify({ type: 'resize', cols: 200, rows: 30 }));
+            return { paneId, sessionId: session.id, output: () => output, close: () => socket.close() };
+        };
+
+        const off = await run();
+        await until(() => off.output().includes('permission said: .'));
+        expect((await api<PromptView[]>('GET', '/api/prompts')).body).toEqual([]);
+        off.close();
+        await api('DELETE', `/api/sessions/${off.sessionId}`);
+
+        await api('PATCH', '/api/settings', { push: { iosApp: true, remoteAnswers: true } });
+        const on = await run();
+        await until(async () => (await api<PromptView[]>('GET', '/api/prompts')).body.length === 1);
+        const [prompt] = (await api<PromptView[]>('GET', '/api/prompts')).body;
+        expect(prompt).toMatchObject({ paneId: on.paneId, kind: 'permission', tool: 'Bash', detail: 'rm -rf build' });
+        expect(on.output()).not.toContain('permission said');
+        expect((await api('POST', `/api/prompts/${prompt.id}/answer`, { option: 'always' })).status).toBe(409);
+        expect((await api('POST', `/api/prompts/${prompt.id}/answer`, { option: 'allow' })).status).toBe(200);
+        await until(() => on.output().includes('permission said: {"hookSpecificOutput"'));
+        expect(on.output()).toContain('"decision":{"behavior":"allow"}}}.');
+        expect((await api('POST', `/api/prompts/${prompt.id}/answer`, { option: 'allow' })).status).toBe(409);
+        expect((await fetch(`${base}/api/prompts`)).status).toBe(401);
+        on.close();
+        await api('DELETE', `/api/sessions/${on.sessionId}`);
+        const { body: saved } = await api<SettingsState>('PATCH', '/api/settings', {
+            push: { iosApp: false, remoteAnswers: false },
+        });
+        rmSync(saved.path);
+        await until(async () => !(await api<SettingsState>('GET', '/api/settings')).body.exists);
     });
 
     it("report the account's usage limits from Claude's status line and still show the user's own", async () => {

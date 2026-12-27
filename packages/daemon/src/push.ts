@@ -7,6 +7,7 @@ import {
     validCredentials,
     validTarget,
     type ApnsCredentials,
+    type ApnsPrompt,
     type ApnsSender,
     type ApnsTarget,
 } from './apns.ts';
@@ -292,6 +293,10 @@ export interface PushNotifierOptions {
     onChange: () => void;
     send?: PushSender;
     sendApp?: ApnsSender;
+    // The prompt a pane waits with, if a paired iOS app may answer it.
+    prompt?: (paneId: string) => Promise<ApnsPrompt | null>;
+    // The LAN address an iOS app reads from, while push.remoteView is on.
+    door?: () => Promise<string | null>;
     now?: () => number;
 }
 
@@ -368,7 +373,21 @@ export class PushNotifier {
             this.schedule(Math.max(next, this.lastPushAt + MIN_GAP_MS) - now);
         }
         if (send) {
-            await this.deliver(this.options.devices.list(), pushMessage(due, settings.content));
+            // A pane that waits with a prompt gets a notification of its own, which carries the
+            // prompt; one message about several panes could offer the answers of none.
+            const asks = settings.iosApp && settings.remoteAnswers;
+            const rest: PushAttention[] = [];
+            for (const item of due) {
+                const prompt = asks ? await this.options.prompt?.(item.paneId).catch(() => null) : null;
+                if (prompt) {
+                    await this.deliver(this.options.devices.list(), pushMessage([item], settings.content), prompt);
+                } else {
+                    rest.push(item);
+                }
+            }
+            if (rest.length > 0) {
+                await this.deliver(this.options.devices.list(), pushMessage(rest, settings.content));
+            }
         }
     }
 
@@ -383,7 +402,7 @@ export class PushNotifier {
         return this.deliver(this.options.devices.list(), { ...message, tag: `message-${randomUUID()}` });
     }
 
-    private async deliver(devices: PushDevice[], message: PushMessage): Promise<void> {
+    private async deliver(devices: PushDevice[], message: PushMessage, prompt?: ApnsPrompt): Promise<void> {
         try {
             const vapid = this.options.devices.vapid();
             const listed = this.options.devices.list();
@@ -404,7 +423,12 @@ export class PushNotifier {
                                     });
                                     return;
                                 }
-                                const result = await this.sendApp(device.apns, message, credentials);
+                                const door = await this.options.door?.().catch(() => null);
+                                const result = await this.sendApp(
+                                    device.apns,
+                                    { ...message, ...(prompt ? { prompt } : {}), ...(door ? { door } : {}) },
+                                    credentials,
+                                );
                                 ({ status, reason } = result);
                                 this.options.devices.moved(device.id, result.environment);
                             } else {

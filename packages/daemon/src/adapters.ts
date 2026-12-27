@@ -589,6 +589,17 @@ export function codexHookArgs(): string[] {
     ]);
 }
 
+// Claude Code runs this while a permission, plan or question dialog is open, and the dialog takes
+// the keyboard's answer meanwhile. The daemon answers at once with nothing unless push.remoteAnswers
+// is on; then it waits for a paired phone, and prints that phone's decision or nothing.
+function permissionHookCommand(): string {
+    return (
+        `[ -n "$VOLTRAN_PANE_ID" ] && curl -sf -m 580 -X POST ` +
+        `-H @"$VOLTRAN_HOOK_HEADER" -H 'Content-Type: application/json' ` +
+        `--data-binary @- "$VOLTRAN_URL/api/hooks/$VOLTRAN_PANE_ID/PermissionRequest"; exit 0`
+    );
+}
+
 // Hooks must never slow down or block the agent: short curl timeout, no output, always exit 0.
 // The per-pane secret only authorizes status reports for that one pane. The notes hooks print the
 // pane's notes and its project's into Claude's context and refuse its edits while the user is typing
@@ -600,6 +611,7 @@ export function claudeHookSettings(notes: NotesPaths[]): object {
     for (const event of CLAUDE_HOOK_EVENTS) {
         hooks[event] = [{ hooks: [{ type: 'command', command: hookCommand(event), timeout: 5 }] }];
     }
+    hooks.PermissionRequest = [{ hooks: [{ type: 'command', command: permissionHookCommand(), timeout: 600 }] }];
     const statusLine = { type: 'command', command: `sh ${shellQuote(STATUS_LINE)}` };
     const tasksGuide = {
         hooks: [{ type: 'command', command: `cat ${shellQuote(TASKS_GUIDE)}; exit 0`, timeout: 5 }],

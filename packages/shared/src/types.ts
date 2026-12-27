@@ -350,6 +350,33 @@ export interface PushPairingView {
     fingerprint: string;
 }
 
+// Something Claude Code asks before it goes on, which a paired phone may answer (push.remoteAnswers).
+export interface PromptOption {
+    id: string;
+    label: string;
+    // The phone must be unlocked to choose it.
+    unlock: boolean;
+}
+
+// One of the questions Claude asks at once; an answer names one of its options, or several if multi.
+export interface PromptQuestion {
+    text: string;
+    multi: boolean;
+    options: { id: string; label: string }[];
+}
+
+export interface PromptView {
+    id: string;
+    paneId: string;
+    kind: 'permission' | 'question' | 'plan';
+    tool: string;
+    detail: string;
+    // The answers a single tap can give: none for several questions or a question with several answers.
+    options: PromptOption[];
+    questions?: PromptQuestion[];
+    createdAt: number;
+}
+
 // The pairing of the optional iOS app: a link its camera reads from a QR code, once.
 export interface AppPairingView {
     expiresAt: number;

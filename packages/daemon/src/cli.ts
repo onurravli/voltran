@@ -11,6 +11,7 @@ import {
     type PaneSpec,
     type Project,
     type AppPairingView,
+    type PromptView,
     type PushPairingView,
     qrTerminal,
     type PushState,
@@ -63,6 +64,7 @@ Usage:
   voltran notify pair --app            pair the optional iOS app (push.iosApp) with a QR code
   voltran notify apns <AuthKey.p8> --team <team id> [--key-id <key id>]
                                        give the daemon the APNs key that iOS app was built with
+  voltran answer [<id> <option>...]     list what Claude Code panes ask (push.remoteAnswers), or answer one
   voltran doctor [--report]            check the installation; --report opens a bug report with the result
   voltran version                      print the installed version
 
@@ -568,6 +570,51 @@ async function signout(): Promise<void> {
     console.log('Signed out every window. `voltran up` signs this computer in again.');
 }
 
+async function answer(args: string[]): Promise<void> {
+    const api = client();
+    if (!(await isRunning(api))) {
+        console.error('voltran answer: the daemon is not running. Start it with `voltran up`.');
+        process.exit(1);
+    }
+    try {
+        const prompts = await api.request<PromptView[]>('GET', '/api/prompts');
+        if (args.length === 0) {
+            if (prompts.length === 0) {
+                console.log('Nothing waits for an answer. Prompts are held only while push.remoteAnswers is on.');
+            }
+            for (const prompt of prompts) {
+                console.log(`${prompt.id.slice(0, 8)}  ${prompt.tool}: ${prompt.detail.split('\n')[0].slice(0, 100)}`);
+                const choices =
+                    prompt.options.length > 0
+                        ? prompt.options
+                        : (prompt.questions ?? []).flatMap((question) => question.options);
+                console.log(`          ${choices.map((option) => `${option.id} (${option.label})`).join(', ')}`);
+            }
+            return;
+        }
+        const matches = prompts.filter((prompt) => prompt.id.startsWith(args[0]));
+        if (matches.length !== 1 || args[1] === undefined) {
+            console.error(
+                matches.length === 1
+                    ? 'Usage: voltran answer <id> <option>...'
+                    : `voltran answer: ${matches.length === 0 ? 'no prompt' : 'more than one prompt'} starts with "${args[0]}".`,
+            );
+            process.exit(1);
+        }
+        const answered = await api.request<PromptView>(
+            'POST',
+            `/api/prompts/${encodeURIComponent(matches[0].id)}/answer`,
+            {
+                option: args.length > 2 ? args.slice(1) : args[1],
+            },
+        );
+        console.log(`Answered ${answered.tool}.`);
+    } catch (error) {
+        console.error(`voltran answer: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+    }
+}
+
 export function apnsKeyArgs(args: string[]): { file: string; teamId: string; keyId: string } | null {
     let file: string | undefined;
     let teamId: string | undefined;
@@ -749,6 +796,8 @@ export async function runCli(argv: string[]): Promise<void> {
             return signout();
         case 'notify':
             return notify(args);
+        case 'answer':
+            return answer(args);
         case 'doctor':
             return doctor(args);
         case 'version':
