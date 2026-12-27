@@ -293,6 +293,22 @@ and the computer only needs to reach Apple, through a VPN too. The daemon trusts
 your system trusts, so a company proxy that inspects TLS does not stop it (the proxy sees that a
 notification went out, not what it says); `voltran doctor` checks the way to the push service.
 
+#### The optional iOS app
+
+A notification from a home-screen web app always carries "from Voltran". If you have an Apple
+Developer account you can build the native app in the private `voltran-ios` repository instead, with
+your own team and bundle id. It is off until `push.iosApp` is `true` in the settings file: while it
+is off the daemon pairs no app, takes no APNs key and sends nothing through one.
+
+1. Give the daemon the APNs key of your team: `voltran notify apns AuthKey_XXXXXXXXXX.p8 --team <team id>`.
+   It stays in `~/.voltran/push/apns.json` (0600).
+2. `voltran notify pair --app` prints a QR code. Point the iPhone's Camera at it, on the same
+   network, and open the link in Voltran.
+
+The daemon sends straight to Apple's push service, with no relay. Apple can read an APNs payload, so
+it carries only a placeholder and a box sealed with a key the QR code gave the phone; the app opens
+it on the phone.
+
 ### Usage limits
 
 With a Claude Pro or Max login, the bottom of the sidebar shows how much of your five-hour and weekly

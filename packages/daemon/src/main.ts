@@ -86,6 +86,7 @@ export function buildDaemon(config: Config, options: DaemonOptions): Daemon {
     const guard = new Guard(config, token);
     const settings = new SettingsFile(config.settingsFile, (state) => {
         hub.publish({ type: 'settings', ...state });
+        hub.settingsChanged();
         updates.settingsChanged();
     });
     const updates = new UpdateChecker({

@@ -515,13 +515,15 @@ describe('Hub', () => {
             store.close();
         });
         expect(hub.state().push.devices).toEqual([
-            { id: 'phone', name: 'iPhone', pairedAt: 1, lastSentAt: null, lastError: null },
+            { id: 'phone', kind: 'web', name: 'iPhone', pairedAt: 1, lastSentAt: null, lastError: null },
         ]);
         expect(JSON.stringify(hub.state())).not.toContain('secret');
         await expect(hub.testPush('missing')).rejects.toMatchObject({ status: 404 });
         await expect(hub.sendPush({ body: ' \n ' })).rejects.toMatchObject({ status: 400 });
         hub.removePushDevice('phone');
         await expect(hub.sendPush({ body: 'Build finished' })).rejects.toMatchObject({ status: 409 });
+        await expect(hub.startAppPairing()).rejects.toMatchObject({ status: 403 });
+        expect(() => hub.setApnsKey({})).toThrow('The iOS app is turned off');
         await expect(hub.testPush()).rejects.toMatchObject({ status: 409 });
     });
 

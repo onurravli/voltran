@@ -49,6 +49,7 @@ import {
     type Usage,
     type Workspace,
     type ProjectGit,
+    type AppPairingView,
     type PushPairingView,
     type PushState,
     type Settings,
@@ -85,6 +86,8 @@ import { claudeCommands } from './commands.ts';
 import { NOTES_GUIDE, NotesRefused, NotesStore, PROJECT_NOTES_GUIDE } from './notes.ts';
 import { Pairing, type PairingOptions } from './pairing.ts';
 import { PaneManager } from './panes.ts';
+import { AppPairing } from './app-pairing.ts';
+import { validCredentials } from './apns.ts';
 import { customMessage, PushDevices, PushNotifier, type PushNotifierOptions } from './push.ts';
 import type { WaitReason } from './status.ts';
 import { mergeUsage } from './statusline.ts';
@@ -227,6 +230,8 @@ export class Hub {
     private readonly pushDevices: PushDevices;
     private readonly push: PushNotifier;
     private readonly pairing: Pairing;
+    private readonly appPairing: AppPairing;
+    private readonly pushSettings: () => Settings['push'];
     private readonly tasks: TaskBoard;
     private readonly store: Store;
     private readonly adapters: AdapterInfo[];
@@ -247,9 +252,10 @@ export class Hub {
             options.worktreeRunner ?? worktreeRunner({ ...options.baseEnv, PATH: options.path }),
         );
         this.pushDevices = new PushDevices(options.pushDir);
+        this.pushSettings = options.pushSettings ?? (() => DEFAULT_SETTINGS.push);
         this.push = new PushNotifier({
             devices: this.pushDevices,
-            settings: options.pushSettings ?? (() => DEFAULT_SETTINGS.push),
+            settings: this.pushSettings,
             pending: (paneId, status) => this.panes.status(paneId) === status,
             onChange: () => this.scheduleBroadcast(),
             send: options.pushSender,
@@ -267,6 +273,16 @@ export class Hub {
             },
             network: options.pairingNetwork,
             reveal: options.revealPairing,
+        });
+        this.appPairing = new AppPairing({
+            devices: this.pushDevices,
+            onPaired: (device) => {
+                this.scheduleBroadcast();
+                this.push
+                    .test(device.id, 'Paired. This is how Voltran tells you an agent needs you.')
+                    .catch((error: unknown) => console.error('[voltran] could not send a push notification:', error));
+            },
+            network: options.pairingNetwork,
         });
         this.notes = new NotesStore({
             dir: options.notesDir,
@@ -413,6 +429,45 @@ export class Hub {
         this.pairing.stop();
     }
 
+    // Everything of the optional iOS app goes through here: with push.iosApp off, none of it runs.
+    private requireIosApp(): void {
+        if (!this.pushSettings().iosApp) {
+            throw new HttpError(403, 'The iOS app is turned off. Set "push.iosApp" to true in the settings file.');
+        }
+    }
+
+    async startAppPairing(): Promise<AppPairingView> {
+        this.requireIosApp();
+        try {
+            return await this.appPairing.start();
+        } catch (error) {
+            throw new HttpError(503, error instanceof Error ? error.message : String(error));
+        }
+    }
+
+    stopAppPairing(): void {
+        this.appPairing.stop();
+    }
+
+    setApnsKey(input: unknown): { keyId: string; teamId: string } {
+        this.requireIosApp();
+        const credentials = validCredentials(input);
+        if (!credentials) {
+            throw new HttpError(
+                400,
+                'That is not an APNs key: it takes the .p8 file, its 10-character key id and your 10-character team id.',
+            );
+        }
+        this.pushDevices.setApns(credentials);
+        return { keyId: credentials.keyId, teamId: credentials.teamId };
+    }
+
+    settingsChanged(): void {
+        if (!this.pushSettings().iosApp) {
+            this.appPairing.stop();
+        }
+    }
+
     removePushDevice(id: string): void {
         if (!this.pushDevices.remove(id)) {
             throw new HttpError(404, 'no such phone');
@@ -476,6 +531,7 @@ export class Hub {
         this.notes.close();
         this.push.close();
         this.pairing.stop();
+        this.appPairing.stop();
         this.projectNotes.close();
         this.namingTimers.forEach(clearTimeout);
         this.namingTimers.clear();

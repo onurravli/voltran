@@ -171,7 +171,7 @@ describe('Pairing', () => {
         });
         expect(ok.status).toBe(200);
         expect(paired.map((device) => device.name)).toEqual(['iPhone']);
-        expect(devices.list()[0].subscription.endpoint).toBe(SUBSCRIPTION.endpoint);
+        expect(devices.list()[0].subscription?.endpoint).toBe(SUBSCRIPTION.endpoint);
 
         expect(
             (await fetchPairing(port, ca, `/subscribe/${code}`, { method: 'POST', body: JSON.stringify(SUBSCRIPTION) }))

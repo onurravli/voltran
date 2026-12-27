@@ -52,7 +52,13 @@ describe('parseSettings', () => {
                 autoSaveDelay: 500,
             },
             git: { pullRequests: false },
-            push: { enabled: false, events: ['needs-input', 'exited'], content: 'context', delaySeconds: 0 },
+            push: {
+                enabled: false,
+                events: ['needs-input', 'exited'],
+                content: 'context',
+                delaySeconds: 0,
+                iosApp: true,
+            },
             updates: { check: false },
             autoAgenticViewEnabled: true,
         };
@@ -178,6 +184,7 @@ describe('parseSettings', () => {
             events: ['needs-input'],
             content: 'context',
             delaySeconds: 30,
+            iosApp: false,
         });
     });
 

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { autostartProgram, customNotification, parseNewArgs } from './cli.ts';
+import { apnsKeyArgs, autostartProgram, customNotification, parseNewArgs } from './cli.ts';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -120,5 +120,22 @@ describe('customNotification', () => {
         expect(customNotification([])).toBeNull();
         expect(customNotification(['--title', 'Deploy'])).toBeNull();
         expect(customNotification(['Done', '--title'])).toBeNull();
+    });
+});
+
+describe('apnsKeyArgs', () => {
+    it('reads the key id from the name Apple gives the file', () => {
+        expect(apnsKeyArgs(['/tmp/AuthKey_ABCDE12345.p8', '--team', 'TEAM123456'])).toEqual({
+            file: '/tmp/AuthKey_ABCDE12345.p8',
+            teamId: 'TEAM123456',
+            keyId: 'ABCDE12345',
+        });
+        expect(apnsKeyArgs(['--key-id', 'ZZZZZ99999', 'key.p8', '--team', 'TEAM123456'])?.keyId).toBe('ZZZZZ99999');
+    });
+
+    it('wants the file, the team and a key id', () => {
+        expect(apnsKeyArgs(['key.p8', '--team', 'TEAM123456'])).toBeNull();
+        expect(apnsKeyArgs(['/tmp/AuthKey_ABCDE12345.p8'])).toBeNull();
+        expect(apnsKeyArgs(['--team', 'TEAM123456'])).toBeNull();
     });
 });

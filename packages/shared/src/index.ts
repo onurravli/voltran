@@ -10,3 +10,4 @@ export * from './worktrees.ts';
 export * from './diagnostics.ts';
 export * from './preview.ts';
 export * from './tasks.ts';
+export * from './qr.ts';

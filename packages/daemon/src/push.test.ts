@@ -1,9 +1,18 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, type AttentionStatus, type Settings } from '@voltran/shared';
-import { customMessage, PushDevices, PushNotifier, pushMessage, type PushAttention, type PushMessage } from './push.ts';
+import {
+    customMessage,
+    NO_APNS_KEY,
+    PushDevices,
+    PushNotifier,
+    pushMessage,
+    type PushAttention,
+    type PushMessage,
+} from './push.ts';
 import { TLS_INSPECTION, type PushSubscription } from './webpush.ts';
 
 const cleanups: (() => void)[] = [];
@@ -86,7 +95,7 @@ describe('PushDevices', () => {
         devices.add(subscription('a'), 'iPhone', 1000);
         const views = devices.views();
         expect(views).toEqual([
-            { id: expect.any(String), name: 'iPhone', pairedAt: 1000, lastSentAt: null, lastError: null },
+            { id: expect.any(String), kind: 'web', name: 'iPhone', pairedAt: 1000, lastSentAt: null, lastError: null },
         ]);
         expect(JSON.stringify(views)).not.toContain('push.apple.com');
     });
@@ -337,6 +346,68 @@ describe('PushNotifier', () => {
         expect(payloads.map((payload) => payload.body)).toEqual(['Build finished', 'Tests passed']);
         expect(payloads[0].tag).not.toBe(payloads[1].tag);
         expect(devices.views()[0].lastSentAt).toEqual(expect.any(Number));
+    });
+
+    it('reaches the iOS app through Apple only while push.iosApp is on and a key is there', async () => {
+        const target = {
+            token: 'ab'.repeat(32),
+            topic: 'com.example.voltran',
+            environment: 'sandbox' as const,
+            key: Buffer.alloc(32, 7).toString('base64'),
+        };
+        const credentials = {
+            keyId: 'ABCDE12345',
+            teamId: 'TEAM123456',
+            key: generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey.export({
+                type: 'pkcs8',
+                format: 'pem',
+            }) as string,
+        };
+        const run = async (iosApp: boolean, key: boolean, status = 200, reason: string | null = null) => {
+            const dir = tempDir();
+            const devices = new PushDevices(dir);
+            devices.vapid();
+            const phone = devices.add(target, 'iPhone');
+            if (key) {
+                devices.setApns(credentials);
+            }
+            const sent: unknown[] = [];
+            const notifier = new PushNotifier({
+                devices,
+                settings: () => ({ ...DEFAULT_SETTINGS.push, iosApp }),
+                pending: () => true,
+                onChange: () => undefined,
+                send: async () => {
+                    throw new Error('an app phone has no browser subscription');
+                },
+                sendApp: async (to, message) => {
+                    sent.push({ to: to.token, message });
+                    return { status, reason, environment: 'production' };
+                },
+            });
+            await notifier.test(phone.id);
+            return { dir, devices, sent };
+        };
+
+        const off = await run(false, true);
+        expect(off.sent).toHaveLength(0);
+        expect(off.devices.views()[0]).toMatchObject({ kind: 'app', lastSentAt: null, lastError: null });
+
+        const keyless = await run(true, false);
+        expect(keyless.sent).toHaveLength(0);
+        expect(keyless.devices.views()[0].lastError).toBe(NO_APNS_KEY);
+
+        const ok = await run(true, true);
+        expect(ok.sent).toEqual([{ to: target.token, message: expect.objectContaining({ title: 'Voltran' }) }]);
+        expect(ok.devices.views()[0]).toMatchObject({ lastError: null, lastSentAt: expect.any(Number) });
+        expect(ok.devices.list()[0].apns?.environment).toBe('production');
+        expect(new PushDevices(ok.dir).apns()).toEqual(credentials);
+
+        expect((await run(true, true, 400, 'BadDeviceToken')).devices.list()).toHaveLength(0);
+        expect((await run(true, true, 410, 'Unregistered')).devices.list()).toHaveLength(0);
+        expect((await run(true, true, 403, 'InvalidProviderToken')).devices.views()[0].lastError).toBe(
+            'The push service answered 403 (InvalidProviderToken)',
+        );
     });
 
     it('forgets a phone the push service no longer knows, and records other failures', async () => {

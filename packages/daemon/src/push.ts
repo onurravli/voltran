@@ -2,6 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AttentionStatus, PushDeviceView, Settings } from '@voltran/shared';
+import {
+    sendApns,
+    validCredentials,
+    validTarget,
+    type ApnsCredentials,
+    type ApnsSender,
+    type ApnsTarget,
+} from './apns.ts';
 import { replaceFile } from './files.ts';
 import { oneLine, withoutControls, type WaitReason } from './status.ts';
 import {
@@ -15,9 +23,13 @@ import {
     type VapidKeys,
 } from './webpush.ts';
 
-export interface PushDevice extends PushDeviceView {
-    subscription: PushSubscription;
-}
+// A phone is reached through its browser's push service (`subscription`) or, with the optional iOS
+// app, through Apple's (`apns`).
+export type PushDevice = PushDeviceView &
+    ({ subscription: PushSubscription; apns?: undefined } | { apns: ApnsTarget; subscription?: undefined });
+
+const sameAddress = (a: PushDevice, b: PushDevice): boolean =>
+    a.apns && b.apns ? a.apns.token === b.apns.token : a.subscription?.endpoint === b.subscription?.endpoint;
 
 export interface PushAttention {
     paneId: string;
@@ -41,11 +53,13 @@ const MIN_GAP_MS = 60_000;
 const MAX_LINES = 4;
 const MAX_LINE = 140;
 const MAX_ERROR = 120;
+export const NO_APNS_KEY = 'No APNs key yet. Run `voltran notify apns <AuthKey.p8> --team <team id>`.';
 
 export class PushDevices {
     private readonly dir: string;
     private devices: PushDevice[] = [];
     private keys: VapidKeys | null = null;
+    private credentials: ApnsCredentials | null | undefined;
 
     constructor(dir: string) {
         this.dir = dir;
@@ -68,9 +82,10 @@ export class PushDevices {
                 if (!value || typeof value !== 'object') {
                     return [];
                 }
-                const entry = value as Partial<PushDevice>;
+                const entry = value as { [key in keyof PushDevice]?: unknown };
                 const subscription = validSubscription(entry.subscription);
-                return subscription &&
+                const apns = subscription ? null : validTarget(entry.apns);
+                return (subscription || apns) &&
                     typeof entry.id === 'string' &&
                     typeof entry.name === 'string' &&
                     typeof entry.pairedAt === 'number'
@@ -81,7 +96,9 @@ export class PushDevices {
                               pairedAt: entry.pairedAt,
                               lastSentAt: typeof entry.lastSentAt === 'number' ? entry.lastSentAt : null,
                               lastError: typeof entry.lastError === 'string' ? entry.lastError : null,
-                              subscription,
+                              ...(subscription
+                                  ? { kind: 'web' as const, subscription }
+                                  : { kind: 'app' as const, apns: apns! }),
                           },
                       ]
                     : [];
@@ -127,24 +144,50 @@ export class PushDevices {
     }
 
     views(): PushDeviceView[] {
-        return this.devices.map(({ subscription: _subscription, ...view }) => view);
+        return this.devices.map(({ subscription: _subscription, apns: _apns, ...view }) => view);
     }
 
-    add(subscription: PushSubscription, name: string, now = Date.now()): PushDevice {
+    add(address: PushSubscription | ApnsTarget, name: string, now = Date.now()): PushDevice {
         const device: PushDevice = {
             id: randomUUID(),
             name,
             pairedAt: now,
             lastSentAt: null,
             lastError: null,
-            subscription,
+            ...('token' in address
+                ? { kind: 'app' as const, apns: address }
+                : { kind: 'web' as const, subscription: address }),
         };
-        this.devices = [
-            ...this.devices.filter((existing) => existing.subscription.endpoint !== subscription.endpoint),
-            device,
-        ];
+        this.devices = [...this.devices.filter((existing) => !sameAddress(existing, device)), device];
         this.save();
         return device;
+    }
+
+    // The key that signs for the iOS app: the user's own, from their Apple developer account.
+    apns(): ApnsCredentials | null {
+        if (this.credentials === undefined) {
+            const file = join(this.dir, 'apns.json');
+            try {
+                this.credentials = validCredentials(JSON.parse(readFileSync(file, 'utf8')));
+                chmodSync(file, 0o600);
+            } catch {
+                this.credentials = null;
+            }
+        }
+        return this.credentials;
+    }
+
+    setApns(credentials: ApnsCredentials): void {
+        replaceFile(this.dir, 'apns.json', `${JSON.stringify(credentials, null, 4)}\n`, 0o600);
+        this.credentials = credentials;
+    }
+
+    moved(id: string, environment: ApnsTarget['environment']): void {
+        const device = this.devices.find((entry) => entry.id === id);
+        if (device?.apns && device.apns.environment !== environment) {
+            device.apns = { ...device.apns, environment };
+            this.save();
+        }
     }
 
     remove(id: string): boolean {
@@ -248,6 +291,7 @@ export interface PushNotifierOptions {
     pending: (paneId: string, status: AttentionStatus) => boolean;
     onChange: () => void;
     send?: PushSender;
+    sendApp?: ApnsSender;
     now?: () => number;
 }
 
@@ -258,6 +302,7 @@ interface Waiting extends PushAttention {
 export class PushNotifier {
     private readonly options: PushNotifierOptions;
     private readonly send: PushSender;
+    private readonly sendApp: ApnsSender;
     private readonly now: () => number;
     private waiting = new Map<string, Waiting>();
     private timer: ReturnType<typeof setTimeout> | null = null;
@@ -268,6 +313,7 @@ export class PushNotifier {
     constructor(options: PushNotifierOptions) {
         this.options = options;
         this.send = options.send ?? sendPush;
+        this.sendApp = options.sendApp ?? sendApns;
         this.now = options.now ?? Date.now;
     }
 
@@ -341,13 +387,29 @@ export class PushNotifier {
         try {
             const vapid = this.options.devices.vapid();
             const listed = this.options.devices.list();
+            const app = this.options.settings().iosApp;
             await Promise.all(
                 devices
-                    .filter((device) => listed.includes(device))
+                    .filter((device) => listed.includes(device) && (app || !device.apns))
                     .map(async (device) => {
                         let status: number;
+                        let reason: string | null = null;
                         try {
-                            ({ status } = await this.send(device.subscription, message, vapid));
+                            if (device.apns) {
+                                const credentials = this.options.devices.apns();
+                                if (!credentials) {
+                                    this.options.devices.record(device.id, {
+                                        lastSentAt: device.lastSentAt,
+                                        lastError: NO_APNS_KEY,
+                                    });
+                                    return;
+                                }
+                                const result = await this.sendApp(device.apns, message, credentials);
+                                ({ status, reason } = result);
+                                this.options.devices.moved(device.id, result.environment);
+                            } else {
+                                ({ status } = await this.send(device.subscription, message, vapid));
+                            }
                         } catch (error) {
                             const cause = error instanceof Error ? error.cause : undefined;
                             if (isCertificateError((cause as NodeJS.ErrnoException | undefined)?.code)) {
@@ -370,14 +432,14 @@ export class PushNotifier {
                             });
                             return;
                         }
-                        if (status === 404 || status === 410) {
+                        if (status === 404 || status === 410 || reason === 'BadDeviceToken') {
                             this.options.devices.remove(device.id);
                         } else if (status >= 200 && status < 300) {
                             this.options.devices.record(device.id, { lastSentAt: this.now(), lastError: null });
                         } else {
                             this.options.devices.record(device.id, {
                                 lastSentAt: device.lastSentAt,
-                                lastError: `The push service answered ${status}`,
+                                lastError: `The push service answered ${status}${reason ? ` (${reason})` : ''}`,
                             });
                         }
                     }),
