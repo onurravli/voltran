@@ -27,6 +27,7 @@ function setup(
         'iPhone',
     );
     const got: { promptId: string; optionId: string | string[]; device: string }[] = [];
+    const announced: number[] = [];
     const door = new AnswerDoor({
         devices,
         answer: (promptId, optionId, device) => {
@@ -36,13 +37,14 @@ function setup(
         view,
         keepOpen: () => keepOpen,
         portFile: join(dir, 'door.json'),
+        advertiser: { start: (port) => announced.push(port), stop: () => announced.push(0) },
         network: () => ({ ip: '127.0.0.1', dnsName: null }),
     });
     cleanups.push(() => {
         door.close();
         rmSync(dir, { recursive: true, force: true });
     });
-    return { door, key, got };
+    return { door, key, got, announced };
 }
 
 function send(
@@ -65,8 +67,9 @@ function send(
 
 describe('AnswerDoor', () => {
     it('takes an answer sealed by a paired phone and replies sealed', async () => {
-        const { door, key, got } = setup();
+        const { door, key, got, announced } = setup();
         const url = (await door.open())!;
+        expect(announced.filter((port) => port !== 0)).toEqual([]);
         expect(url.startsWith('http://127.0.0.1:')).toBe(true);
         expect(await door.open()).toBe(url);
         const response = await send(url, key, { id: 'prompt-1', option: 'allow' });
@@ -178,9 +181,10 @@ describe('AnswerDoor', () => {
         );
     });
 
-    it('keeps its port, and stays open through refusals while a phone may read', async () => {
-        const { door, key } = setup(undefined, () => ({ projects: [] }), true);
+    it('keeps its port, and stays open and announced through refusals while a phone may read', async () => {
+        const { door, key, announced } = setup(undefined, () => ({ projects: [] }), true);
         const url = (await door.open())!;
+        expect(announced.filter((port) => port !== 0)).toEqual([Number(new URL(url).port)]);
         for (let attempt = 0; attempt < 25; attempt++) {
             expect((await send(url, randomBytes(32), { id: 'p', option: 'allow' })).status).toBe(403);
         }

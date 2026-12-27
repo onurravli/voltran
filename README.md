@@ -323,9 +323,10 @@ With `push.remoteView` on, the app also reads from the computer: your projects, 
 each pane's status, and a Claude Code pane's conversation (prompts, replies and the names of the tools
 used; no thinking and no tool output). It only reads: no route sends input to a pane or changes
 anything. A listener on your Wi-Fi or Ethernet address stays open for this while an app is paired, and
-every request and reply is sealed with that phone's key. The phone learns the address from the
-notifications it gets, so send one (`voltran notify send hello`) after turning the setting on or
-moving to another network.
+every request and reply is sealed with that phone's key. While it is open the daemon announces it on
+the network as the Bonjour service `_voltran._tcp` (with `dns-sd` on macOS, `avahi-publish-service` on
+Linux), under a name that says nothing about you or the computer, and the app finds it there; every
+notification carries the address as well.
 
 ### Usage limits
 

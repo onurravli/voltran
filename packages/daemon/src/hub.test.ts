@@ -61,6 +61,7 @@ describe('Hub', () => {
             'iPhone',
         );
         let push = { ...DEFAULT_SETTINGS.push, iosApp: true, remoteView: true };
+        const announced: number[] = [];
         const store = new Store(join(dir, 'voltran.db'));
         const hub = new Hub({
             store,
@@ -78,6 +79,7 @@ describe('Hub', () => {
             baseEnv: {},
             pushSettings: () => push,
             pairingNetwork: () => ({ ip: '127.0.0.1', dnsName: null }),
+            advertiser: { start: (port) => announced.push(port), stop: () => announced.push(0) },
         });
         try {
             const project = hub.createProject({ path: dir });
@@ -97,7 +99,6 @@ describe('Hub', () => {
                 const { box } = (await response.json()) as { box: string };
                 return JSON.parse(unseal(Buffer.from(box, 'base64'), key, 'voltran view reply').toString());
             };
-            hub.settingsChanged();
             await new Promise((resolveWait) => setTimeout(resolveWait, 100));
             expect(await read({ op: 'state' })).toMatchObject({
                 ok: true,
@@ -111,9 +112,12 @@ describe('Hub', () => {
             expect(await read({ op: 'conversation', pane: 'nope' })).toMatchObject({ ok: false });
             expect(await read({ op: 'input', pane: 'x', text: 'rm -rf' })).toBe(403);
 
+            const port = JSON.parse(readFileSync(join(dir, 'push', 'door.json'), 'utf8')) as number;
+            expect(announced).toContain(port);
             push = { ...push, remoteView: false };
             hub.settingsChanged();
             await expect(read({ op: 'state' })).rejects.toThrow();
+            expect(announced.at(-1)).toBe(0);
         } finally {
             await hub.shutdown();
         }

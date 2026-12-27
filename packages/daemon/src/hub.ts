@@ -90,6 +90,7 @@ import { PaneManager } from './panes.ts';
 import { AnswerDoor } from './answers.ts';
 import { AppPairing } from './app-pairing.ts';
 import { validCredentials } from './apns.ts';
+import { Advertiser } from './discovery.ts';
 import { phoneConversation, phoneState } from './phone-view.ts';
 import { PromptBoard } from './prompts.ts';
 import { customMessage, PushDevices, PushNotifier, type PushNotifierOptions } from './push.ts';
@@ -130,6 +131,7 @@ export interface HubOptions {
     pushIcon?: string;
     pushSender?: PushNotifierOptions['send'];
     pairingNetwork?: PairingOptions['network'];
+    advertiser?: Pick<Advertiser, 'start' | 'stop'>;
     revealPairing?: PairingOptions['reveal'];
 }
 
@@ -299,10 +301,12 @@ export class Hub {
             view: (request) => this.phoneView(request),
             keepOpen: () => this.readsFromPhone(),
             portFile: join(options.pushDir, 'door.json'),
+            advertiser: options.advertiser ?? new Advertiser(),
             network: options.pairingNetwork,
         });
         this.doorTimer = setInterval(() => this.syncDoor(), DOOR_CHECK_MS);
         this.doorTimer.unref();
+        setImmediate(() => this.syncDoor());
         this.pairing = new Pairing({
             devices: this.pushDevices,
             folder: join(options.pushDir, 'pairing'),
