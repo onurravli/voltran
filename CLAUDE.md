@@ -198,7 +198,8 @@ panes whose status has not changed and only if no pane got user input since (`on
 and `StatusChange.waitsFor` (question, plan, or permission with a tool name a status mapper checked)
 but never the agent's words. `webpush.ts` is RFC 8291
 encryption and RFC 8292 VAPID with no dependency (the RFC's example is a test vector);
-`validSubscription` allows only the browsers' push hosts, because the daemon posts to whatever URL a
+`voltran notify send` (`POST /api/push/send`, `customMessage`) sends the user's own words at once, past
+the delay, the rate limit and `push.enabled`. `validSubscription` allows only the browsers' push hosts, because the daemon posts to whatever URL a
 subscription names. `PushDevices` keeps endpoints and the VAPID key in `~/.voltran/push` (0600);
 windows only get `PushDeviceView`. A 404 or 410 from the push service drops the phone. The CLI
 starts the daemon with `DAEMON_NODE_FLAGS` (`--use-system-ca`), so a VPN or proxy that inspects TLS

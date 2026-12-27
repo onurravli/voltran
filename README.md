@@ -282,7 +282,9 @@ have not typed in any pane meanwhile; panes that need you together go out as one
 one a minute. By default it names the project, the agent, the session and what kind of answer it
 waits for, such as "checkout · Claude wants to use Bash", and nothing the agent wrote. The dialog
 can cut that down to only that something needs you, or add what the agent says, which may include a
-command. `voltran notify test` sends a test to every paired phone. Pairing needs macOS; sending works everywhere.
+command. `voltran notify test` sends a test to every paired phone, and
+`voltran notify send "Build finished" --title Deploy` sends a message of your own at once, whatever
+`push.enabled` says, so a script can tell you when it is done. Pairing needs macOS; sending works everywhere.
 
 There is no Voltran server and no account. The daemon encrypts each message for your phone alone
 and hands it to Apple's push service, which delivers it without being able to read it. Only pairing needs

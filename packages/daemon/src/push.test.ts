@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, type AttentionStatus, type Settings } from '@voltran/shared';
-import { PushDevices, PushNotifier, pushMessage, type PushAttention } from './push.ts';
+import { customMessage, PushDevices, PushNotifier, pushMessage, type PushAttention, type PushMessage } from './push.ts';
 import { TLS_INSPECTION, type PushSubscription } from './webpush.ts';
 
 const cleanups: (() => void)[] = [];
@@ -322,6 +322,21 @@ describe('PushNotifier', () => {
         needsInputOnly.notifier.attention(item('a', 'done'));
         await vi.advanceTimersByTimeAsync(30_000);
         expect(needsInputOnly.sent).toHaveLength(0);
+    });
+
+    it('sends a message the user wrote at once, each under a tag of its own', async () => {
+        const { notifier, sent, devices } = setup({ enabled: false });
+        const message = customMessage(' Deploy\u001b[31m ', 'Build finished\n\n  tests passed  \n3\n4\n5');
+        expect(message).toEqual({ title: 'Deploy[31m', body: 'Build finished\ntests passed\n3\n4' });
+        expect(customMessage(undefined, 'Done')).toEqual({ title: 'Voltran', body: 'Done' });
+        expect(customMessage('Deploy', ' \n ')).toBeNull();
+        expect(customMessage('Deploy', 7)).toBeNull();
+        await notifier.custom({ title: 'Deploy', body: 'Build finished' });
+        await notifier.custom({ title: 'Deploy', body: 'Tests passed' });
+        const payloads = sent.map((entry) => entry.payload as PushMessage);
+        expect(payloads.map((payload) => payload.body)).toEqual(['Build finished', 'Tests passed']);
+        expect(payloads[0].tag).not.toBe(payloads[1].tag);
+        expect(devices.views()[0].lastSentAt).toEqual(expect.any(Number));
     });
 
     it('forgets a phone the push service no longer knows, and records other failures', async () => {

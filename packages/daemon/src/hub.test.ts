@@ -519,7 +519,9 @@ describe('Hub', () => {
         ]);
         expect(JSON.stringify(hub.state())).not.toContain('secret');
         await expect(hub.testPush('missing')).rejects.toMatchObject({ status: 404 });
+        await expect(hub.sendPush({ body: ' \n ' })).rejects.toMatchObject({ status: 400 });
         hub.removePushDevice('phone');
+        await expect(hub.sendPush({ body: 'Build finished' })).rejects.toMatchObject({ status: 409 });
         await expect(hub.testPush()).rejects.toMatchObject({ status: 409 });
     });
 

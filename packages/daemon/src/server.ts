@@ -269,6 +269,7 @@ export function createVoltranServer(options: ServerOptions): Server {
         hub.stopPairing();
         sendJson(res, 200, { ok: true });
     });
+    route('POST', '/api/push/send', async (req, res) => sendJson(res, 200, await hub.sendPush(await readJson(req))));
     route('POST', '/api/push/test', async (_req, res) => sendJson(res, 200, await hub.testPush()));
     route('POST', '/api/push/devices/:id/test', async (_req, res, [id]) => sendJson(res, 200, await hub.testPush(id)));
     route('DELETE', '/api/push/devices/:id', (_req, res, [id]) => {

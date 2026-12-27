@@ -85,7 +85,7 @@ import { claudeCommands } from './commands.ts';
 import { NOTES_GUIDE, NotesRefused, NotesStore, PROJECT_NOTES_GUIDE } from './notes.ts';
 import { Pairing, type PairingOptions } from './pairing.ts';
 import { PaneManager } from './panes.ts';
-import { PushDevices, PushNotifier, type PushNotifierOptions } from './push.ts';
+import { customMessage, PushDevices, PushNotifier, type PushNotifierOptions } from './push.ts';
 import type { WaitReason } from './status.ts';
 import { mergeUsage } from './statusline.ts';
 import type { Store } from './store.ts';
@@ -431,6 +431,18 @@ export class Hub {
             );
         }
         await this.push.test(id);
+        return this.pushState();
+    }
+
+    async sendPush(input: { title?: unknown; body?: unknown }): Promise<PushState> {
+        const message = customMessage(input.title, input.body);
+        if (!message) {
+            throw new HttpError(400, 'a notification needs a message');
+        }
+        if (this.pushDevices.list().length === 0) {
+            throw new HttpError(409, 'No phone is paired. `voltran notify pair` pairs one.');
+        }
+        await this.push.custom(message);
         return this.pushState();
     }
 

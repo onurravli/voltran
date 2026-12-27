@@ -231,6 +231,17 @@ export function pushMessage(items: PushAttention[], content: PushSettings['conte
     return { title: scope ? `${scope} · ${headline}` : headline, body: lines.join('\n'), tag: 'attention' };
 }
 
+// A message the user wrote (`voltran notify send`): one line of title, at most four of text.
+export function customMessage(title: unknown, body: unknown): Omit<PushMessage, 'tag'> | null {
+    const lines = (typeof body === 'string' ? body.split('\n') : [])
+        .map((line) => oneLine(line, MAX_LINE))
+        .filter((line) => line !== null);
+    if (lines.length === 0) {
+        return null;
+    }
+    return { title: oneLine(title, 60) ?? 'Voltran', body: lines.slice(0, MAX_LINES).join('\n') };
+}
+
 export interface PushNotifierOptions {
     devices: PushDevices;
     settings: () => PushSettings;
@@ -320,6 +331,10 @@ export class PushNotifier {
             .list()
             .filter((device) => deviceId === undefined || device.id === deviceId);
         return this.deliver(devices, { title: 'Voltran', body, tag: 'test' });
+    }
+
+    custom(message: Omit<PushMessage, 'tag'>): Promise<void> {
+        return this.deliver(this.options.devices.list(), { ...message, tag: `message-${randomUUID()}` });
     }
 
     private async deliver(devices: PushDevice[], message: PushMessage): Promise<void> {

@@ -56,6 +56,8 @@ Usage:
   voltran autostart [on|off]           start the daemon when you log in
   voltran signout                      sign out every window and replace the token
   voltran notify [pair|test]           list paired phones, pair one (macOS) or send them a test notification
+  voltran notify send <message> [--title <title>]
+                                       send your own notification to every paired phone
   voltran doctor [--report]            check the installation; --report opens a bug report with the result
   voltran version                      print the installed version
 
@@ -561,16 +563,38 @@ async function signout(): Promise<void> {
     console.log('Signed out every window. `voltran up` signs this computer in again.');
 }
 
+export function customNotification(args: string[]): { title?: string; body: string } | null {
+    const words: string[] = [];
+    let title: string | undefined;
+    for (let index = 0; index < args.length; index++) {
+        if (args[index] === '--title') {
+            title = args[++index];
+            if (title === undefined) {
+                return null;
+            }
+        } else {
+            words.push(args[index]);
+        }
+    }
+    const body = words.join(' ');
+    return body.trim() ? { ...(title === undefined ? {} : { title }), body } : null;
+}
+
 async function notify(args: string[]): Promise<void> {
     const api = client();
     if (!(await isRunning(api))) {
         console.error('voltran notify: the daemon is not running. Start it with `voltran up`.');
         process.exit(1);
     }
-    if (args[0] !== undefined && args[0] !== 'pair' && args[0] !== 'test') {
+    if (args[0] !== undefined && args[0] !== 'pair' && args[0] !== 'test' && args[0] !== 'send') {
         console.error(
-            `voltran notify: unknown command "${args[0]}". Use \`voltran notify\`, \`voltran notify pair\` or \`voltran notify test\`.`,
+            `voltran notify: unknown command "${args[0]}". Use \`voltran notify\`, \`voltran notify pair\`, \`voltran notify test\` or \`voltran notify send <message>\`.`,
         );
+        process.exit(1);
+    }
+    const custom = args[0] === 'send' ? customNotification(args.slice(1)) : null;
+    if (args[0] === 'send' && !custom) {
+        console.error('Usage: voltran notify send <message> [--title <title>]');
         process.exit(1);
     }
     try {
@@ -596,8 +620,10 @@ async function notify(args: string[]): Promise<void> {
             );
             return;
         }
-        if (args[0] === 'test') {
-            const state = await api.request<PushState>('POST', '/api/push/test');
+        if (args[0] === 'test' || custom) {
+            const state = custom
+                ? await api.request<PushState>('POST', '/api/push/send', custom)
+                : await api.request<PushState>('POST', '/api/push/test');
             for (const device of state.devices) {
                 console.log(`${device.name}: ${device.lastError ?? 'sent'}`);
             }
