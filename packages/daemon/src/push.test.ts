@@ -410,6 +410,60 @@ describe('PushNotifier', () => {
         );
     });
 
+    it('gives an app phone the prompt its pane waits with, only while remote answers are on', async () => {
+        const prompt = {
+            id: 'prompt-1',
+            url: 'http://192.168.1.5:5000',
+            kind: 'permission' as const,
+            detail: 'rm -rf build',
+            options: [{ id: 'allow', label: 'Allow', unlock: true }],
+        };
+        const run = async (remoteAnswers: boolean, panes: string[]) => {
+            vi.useFakeTimers();
+            const devices = new PushDevices(tempDir());
+            devices.vapid();
+            devices.add(
+                {
+                    token: 'ab'.repeat(32),
+                    topic: 'com.example.voltran',
+                    environment: 'sandbox',
+                    key: Buffer.alloc(32, 7).toString('base64'),
+                },
+                'iPhone',
+            );
+            devices.setApns({
+                keyId: 'ABCDE12345',
+                teamId: 'TEAM123456',
+                key: generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey.export({
+                    type: 'pkcs8',
+                    format: 'pem',
+                }) as string,
+            });
+            const sent: unknown[] = [];
+            const notifier = new PushNotifier({
+                devices,
+                settings: () => ({ ...DEFAULT_SETTINGS.push, iosApp: true, remoteAnswers }),
+                pending: () => true,
+                onChange: () => undefined,
+                now: () => Date.now(),
+                sendApp: async (_to, message) => {
+                    sent.push(message.prompt ?? null);
+                    return { status: 200, reason: null, environment: 'sandbox' };
+                },
+                prompt: async (paneId) => (paneId === 'p1' ? prompt : null),
+            });
+            cleanups.push(() => notifier.close());
+            panes.forEach((paneId) => notifier.attention(item(paneId)));
+            await vi.advanceTimersByTimeAsync(30_000);
+            return sent;
+        };
+        expect(await run(true, ['p1'])).toEqual([prompt]);
+        expect(await run(false, ['p1'])).toEqual([null]);
+        expect(await run(true, ['p2'])).toEqual([null]);
+        expect(await run(true, ['p1', 'p2'])).toEqual([prompt, null]);
+        expect(await run(true, ['p2', 'p1', 'p3'])).toEqual([prompt, null]);
+    });
+
     it('forgets a phone the push service no longer knows, and records other failures', async () => {
         const gone = setup();
         gone.answer(410);

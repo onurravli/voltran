@@ -219,6 +219,27 @@ APNs payload, so `apnsPayload` sends a placeholder and the message sealed (AES-2
 a per-phone key. `app-pairing.ts` (`AppPairing`) hands that key to the phone in a QR code
 (`shared/src/qr.ts`, `voltran notify pair --app`) and takes the device token back sealed with it over
 plain HTTP on the LAN. The seal's layout and purposes must match `Shared/Sealed.swift` in the app.
+With `push.remoteAnswers` on too, that app answers Claude Code's prompts. `claudeHookSettings` gives
+every Claude pane a `PermissionRequest` hook that posts to `/api/hooks/:pane/PermissionRequest` and
+prints the reply; Claude Code keeps its dialog open while a hook is pending and takes whichever
+answers first (checked with Claude Code 2.1.358, not documented). `prompts.ts` (`PromptBoard`)
+answers at once with nothing while the setting is off, else holds the request up to nine minutes,
+lets go on the pane's next `PostToolUse` of that tool or the end of the turn (a dialog answered at
+the keyboard leaves its hook waiting), and `decision` builds the hook's output from one of the
+options `describePrompt` made: allow without `updatedPermissions`, deny with a message, a plan
+approved with its own input, questions answered with their options' labels (`questionAnswers`; several
+choices joined the way Claude Code writes them). Keep it that way: nothing from the phone but option
+ids reaches Claude. `PushNotifier` adds the pane's
+prompt to a notification for one pane, and `answers.ts` (`AnswerDoor`) is the LAN listener for
+`POST /answer`, open only while a prompt waits; a request names a prompt by its single-use id and is
+sealed with that phone's key. `voltran answer` (`GET /api/prompts`, `POST /api/prompts/:id/answer`)
+does the same from the computer. `push.remoteView` keeps that listener open while an app phone is
+paired (`Hub.syncDoor`, on a port kept in `~/.voltran/push/door.json`, re-bound when the LAN address
+changes) and adds `POST /view`: a sealed `{op: 'state'}` or `{op: 'conversation', pane, source, from}`
+answered from `phone-view.ts` (`phoneState`, `phoneConversation`: names and statuses, no paths or
+commands; prompts, replies and tool names, no thinking or tool output). It is read-only; keep it
+that way, and anything that would write needs a setting of its own. Every sealed notification
+carries the listener's address (`ApnsMessage.door`), which is how the phone finds it.
 
 **Diagnostics.** `daemon/src/doctor.ts` (`diagnose`) runs the checks behind `voltran doctor` and
 `GET /api/diagnostics`; `shared/src/diagnostics.ts` formats them and builds the pre-filled bug report

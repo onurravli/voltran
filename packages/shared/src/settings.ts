@@ -56,6 +56,9 @@ export interface Settings {
         delaySeconds: number;
         // The optional iOS app. While it is off the daemon pairs no app, takes no APNs key and sends to none.
         iosApp: boolean;
+        // Lets a paired iOS app answer Claude Code's permission prompts, plans and questions. Needs iosApp.
+        remoteAnswers: boolean;
+        remoteView: boolean;
     };
     updates: { check: boolean };
     autoAgenticViewEnabled: boolean;
@@ -163,7 +166,15 @@ export const DEFAULT_SETTINGS: Settings = {
         autoSaveDelay: 1000,
     },
     git: { pullRequests: true },
-    push: { enabled: true, events: ['needs-input'], content: 'context', delaySeconds: 30, iosApp: false },
+    push: {
+        enabled: true,
+        events: ['needs-input'],
+        content: 'context',
+        delaySeconds: 30,
+        iosApp: false,
+        remoteAnswers: false,
+        remoteView: false,
+    },
     updates: { check: true },
     autoAgenticViewEnabled: false,
 };
@@ -291,6 +302,8 @@ const LEAVES: { path: Path; check: Check }[] = [
     { path: ['push', 'content'], check: oneOf(PUSH_CONTENTS) },
     { path: ['push', 'delaySeconds'], check: seconds(MAX_PUSH_DELAY_SECONDS) },
     { path: ['push', 'iosApp'], check: flag },
+    { path: ['push', 'remoteAnswers'], check: flag },
+    { path: ['push', 'remoteView'], check: flag },
     { path: ['updates', 'check'], check: flag },
     { path: ['autoAgenticViewEnabled'], check: flag },
 ];

@@ -14,7 +14,14 @@ import type { PushResult } from './webpush.ts';
 // directly, signed with the APNs key of whoever built the app. Apple can read an APNs payload, so
 // the text travels sealed with a key only this daemon and that phone hold, next to a placeholder.
 
-export type SealPurpose = 'voltran pair request' | 'voltran pair reply' | 'voltran notification';
+export type SealPurpose =
+    | 'voltran pair request'
+    | 'voltran pair reply'
+    | 'voltran notification'
+    | 'voltran answer request'
+    | 'voltran answer reply'
+    | 'voltran view request'
+    | 'voltran view reply';
 
 export type ApnsEnvironment = 'sandbox' | 'production';
 
@@ -31,10 +38,23 @@ export interface ApnsTarget {
     key: string;
 }
 
+// A prompt the phone may answer: where to send the answer, and the options it may send.
+export interface ApnsPrompt {
+    id: string;
+    url: string;
+    kind: 'permission' | 'question' | 'plan';
+    detail: string;
+    options: { id: string; label: string; unlock: boolean }[];
+    questions?: { text: string; multi: boolean; options: { id: string; label: string }[] }[];
+}
+
 export interface ApnsMessage {
     title: string;
     body: string;
     tag: string;
+    prompt?: ApnsPrompt;
+    // Where the phone reaches this computer on the LAN, for answers and for reading (push.remoteView).
+    door?: string;
 }
 
 export interface ApnsResult extends PushResult {
@@ -122,6 +142,23 @@ export function validTarget(value: unknown): ApnsTarget | null {
         : null;
 }
 
+// An APNs payload holds 4 KB, and sealing and base64 add a third to what is inside.
+const MAX_DETAIL_BYTES = 2000;
+
+function clipBytes(text: string, max: number): string {
+    if (Buffer.byteLength(text) <= max) {
+        return text;
+    }
+    if (max <= 3) {
+        return '';
+    }
+    let clipped = text;
+    while (Buffer.byteLength(clipped) > max - 3) {
+        clipped = clipped.slice(0, Math.floor(clipped.length * 0.9));
+    }
+    return `${clipped}…`;
+}
+
 const base64url = (value: Buffer | string): string => Buffer.from(value).toString('base64url');
 
 export function providerToken(credentials: ApnsCredentials, nowSeconds: number): string {
@@ -151,6 +188,12 @@ function cachedToken(credentials: ApnsCredentials, nowSeconds: number): string {
 // Apple sees the placeholder and a sealed box; the app's notification extension shows what is inside.
 export function apnsPayload(target: ApnsTarget, message: ApnsMessage): Record<string, unknown> {
     const key = Buffer.from(target.key, 'base64');
+    if (message.prompt) {
+        // The questions carry their own text, so the detail only repeats it.
+        const room = MAX_DETAIL_BYTES - Buffer.byteLength(JSON.stringify(message.prompt.questions ?? []));
+        const prompt = { ...message.prompt, detail: clipBytes(message.prompt.detail, Math.max(room, 0)) };
+        message = { ...message, prompt: room >= 0 ? prompt : undefined };
+    }
     return {
         aps: {
             alert: { title: 'Voltran', body: 'Something needs you.' },

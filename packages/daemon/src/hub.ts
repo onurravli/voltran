@@ -50,6 +50,7 @@ import {
     type Workspace,
     type ProjectGit,
     type AppPairingView,
+    type PromptView,
     type PushPairingView,
     type PushState,
     type Settings,
@@ -86,8 +87,11 @@ import { claudeCommands } from './commands.ts';
 import { NOTES_GUIDE, NotesRefused, NotesStore, PROJECT_NOTES_GUIDE } from './notes.ts';
 import { Pairing, type PairingOptions } from './pairing.ts';
 import { PaneManager } from './panes.ts';
+import { AnswerDoor } from './answers.ts';
 import { AppPairing } from './app-pairing.ts';
 import { validCredentials } from './apns.ts';
+import { phoneConversation, phoneState } from './phone-view.ts';
+import { PromptBoard } from './prompts.ts';
 import { customMessage, PushDevices, PushNotifier, type PushNotifierOptions } from './push.ts';
 import type { WaitReason } from './status.ts';
 import { mergeUsage } from './statusline.ts';
@@ -132,6 +136,7 @@ export interface HubOptions {
 type Listener = (event: ServerEvent) => void;
 
 const BROADCAST_DELAY_MS = 30;
+const DOOR_CHECK_MS = 30_000;
 const TITLE_RETRY_MS = 4000;
 const MAX_TITLE = 200;
 const MAX_COMMAND = 4000;
@@ -231,6 +236,9 @@ export class Hub {
     private readonly push: PushNotifier;
     private readonly pairing: Pairing;
     private readonly appPairing: AppPairing;
+    private readonly prompts: PromptBoard;
+    private readonly answerDoor: AnswerDoor;
+    private readonly doorTimer: ReturnType<typeof setInterval>;
     private readonly pushSettings: () => Settings['push'];
     private readonly tasks: TaskBoard;
     private readonly store: Store;
@@ -259,7 +267,42 @@ export class Hub {
             pending: (paneId, status) => this.panes.status(paneId) === status,
             onChange: () => this.scheduleBroadcast(),
             send: options.pushSender,
+            prompt: async (paneId) => {
+                const prompt = this.prompts.forPane(paneId);
+                const url = prompt ? await this.answerDoor.open() : null;
+                return prompt && url
+                    ? {
+                          id: prompt.id,
+                          url,
+                          kind: prompt.kind,
+                          detail: prompt.detail,
+                          options: prompt.options,
+                          questions: prompt.questions,
+                      }
+                    : null;
+            },
+            door: async () => (this.readsFromPhone() ? this.answerDoor.open() : null),
         });
+        this.prompts = new PromptBoard({
+            enabled: () => this.pushSettings().iosApp && this.pushSettings().remoteAnswers,
+            onChange: () => this.syncDoor(),
+        });
+        this.answerDoor = new AnswerDoor({
+            devices: this.pushDevices,
+            answer: (promptId, chosen, device) => {
+                const optionId = [chosen].flat().join(' ');
+                const prompt = this.prompts.answer(promptId, chosen, device.name);
+                console.log(
+                    `[voltran] ${device.name} answered "${optionId}" to ${prompt.tool} in pane ${prompt.paneId}`,
+                );
+            },
+            view: (request) => this.phoneView(request),
+            keepOpen: () => this.readsFromPhone(),
+            portFile: join(options.pushDir, 'door.json'),
+            network: options.pairingNetwork,
+        });
+        this.doorTimer = setInterval(() => this.syncDoor(), DOOR_CHECK_MS);
+        this.doorTimer.unref();
         this.pairing = new Pairing({
             devices: this.pushDevices,
             folder: join(options.pushDir, 'pairing'),
@@ -328,8 +371,12 @@ export class Hub {
             onAttention: (pane, status, body, waitsFor) => this.attention(pane, status, body, waitsFor),
             onExit: (pane, exitCode) => this.exited(pane, exitCode),
             onUserInput: () => this.push.userInput(),
-            onStatus: (pane, previous, change) =>
-                this.tasks?.statusChanged(pane.id, previous, change.status, change.detail),
+            onStatus: (pane, previous, change) => {
+                if (change.status === 'exited') {
+                    this.prompts.drop(pane.id);
+                }
+                this.tasks?.statusChanged(pane.id, previous, change.status, change.detail);
+            },
             notes: {
                 guide: this.notes.guide,
                 file: (pane) => (pane.adapter === 'subagent' ? null : this.notes.file(pane.id)),
@@ -463,8 +510,80 @@ export class Hub {
     }
 
     settingsChanged(): void {
-        if (!this.pushSettings().iosApp) {
+        const settings = this.pushSettings();
+        if (!settings.iosApp) {
             this.appPairing.stop();
+        }
+        if (!settings.iosApp || !settings.remoteAnswers) {
+            this.prompts.close();
+        }
+        this.syncDoor();
+    }
+
+    private readsFromPhone(): boolean {
+        const settings = this.pushSettings();
+        return settings.iosApp && settings.remoteView && this.pushDevices.list().some((device) => device.apns);
+    }
+
+    // The LAN listener is open while a prompt waits for a phone or a phone may read, and at this
+    // computer's current address.
+    private syncDoor(): void {
+        if (this.readsFromPhone() || this.prompts.list().length > 0) {
+            this.answerDoor.open().catch(() => undefined);
+        } else {
+            this.answerDoor.close();
+        }
+    }
+
+    // What the iOS app asked to read. Null refuses without a reason; nothing here changes anything.
+    private phoneView(request: Record<string, unknown>): unknown {
+        if (!this.readsFromPhone()) {
+            return null;
+        }
+        if (request.op === 'state') {
+            return phoneState(this.store.listProjects(), this.store.listSessions(), this.state().panes);
+        }
+        if (request.op === 'conversation' && typeof request.pane === 'string') {
+            const paneId = request.pane;
+            return phoneConversation(
+                (source, from) => this.paneConversation(paneId, source, from),
+                typeof request.source === 'string' ? request.source : null,
+                typeof request.from === 'number' ? request.from : 0,
+            );
+        }
+        return null;
+    }
+
+    // Claude Code's PermissionRequest hook waits here while its dialog is open. Null for a pane that
+    // is not Claude's; an empty answer leaves the dialog to the keyboard.
+    holdPrompt(
+        paneId: string,
+        secret: string,
+        payload: unknown,
+    ): { id: string | null; output: Promise<string> } | null {
+        if (!this.panes.isClaudeReport(paneId, secret)) {
+            return null;
+        }
+        return payload && typeof payload === 'object'
+            ? this.prompts.hold(paneId, payload as Record<string, unknown>)
+            : { id: null, output: Promise.resolve('') };
+    }
+
+    releasePrompt(id: string): void {
+        this.prompts.release(id);
+    }
+
+    listPrompts(): PromptView[] {
+        return this.prompts.list();
+    }
+
+    answerPrompt(id: string, optionId: unknown): PromptView {
+        try {
+            const several = Array.isArray(optionId) && optionId.every((each) => typeof each === 'string');
+            const chosen = several ? (optionId as string[]) : typeof optionId === 'string' ? optionId : '';
+            return this.prompts.answer(id, chosen, 'this computer');
+        } catch (error) {
+            throw new HttpError(409, error instanceof Error ? error.message : String(error));
         }
     }
 
@@ -532,6 +651,9 @@ export class Hub {
         this.push.close();
         this.pairing.stop();
         this.appPairing.stop();
+        this.prompts.close();
+        clearInterval(this.doorTimer);
+        this.answerDoor.close();
         this.projectNotes.close();
         this.namingTimers.forEach(clearTimeout);
         this.namingTimers.clear();
@@ -937,6 +1059,9 @@ export class Hub {
             return false;
         }
         const handled = this.panes.hook(paneId, secret, event, payload as Record<string, unknown>);
+        if (handled) {
+            this.prompts.moved(paneId, event, payload as Record<string, unknown>);
+        }
         if (handled && (event === 'Stop' || event === 'TurnEnd')) {
             const body = payload as Record<string, unknown>;
             this.tasks.reply(paneId, event === 'Stop' ? body.last_assistant_message : body.message);

@@ -152,6 +152,8 @@ describe('SettingsFile', () => {
                 content: 'context',
                 delaySeconds: 90,
                 iosApp: true,
+                remoteAnswers: true,
+                remoteView: true,
             },
             updates: { check: false },
             autoAgenticViewEnabled: true,

@@ -1,11 +1,22 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    utimesSync,
+    writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
-import type { Session } from '@voltran/shared';
+import { DEFAULT_SETTINGS, type Session } from '@voltran/shared';
+import { open as unseal, seal, sealKeyId } from './apns.ts';
 import { Hub, HttpError } from './hub.ts';
+import { PushDevices } from './push.ts';
 import { Store } from './store.ts';
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -36,6 +47,78 @@ function open(dir: string): { store: Store; hub: Hub } {
 }
 
 describe('Hub', () => {
+    it('lets a paired iOS app read the sidebar over the LAN only while push.remoteView is on', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'voltran-hub-'));
+        cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+        const key = Buffer.alloc(32, 9);
+        new PushDevices(join(dir, 'push')).add(
+            {
+                token: 'ab'.repeat(32),
+                topic: 'com.example.voltran',
+                environment: 'sandbox',
+                key: key.toString('base64'),
+            },
+            'iPhone',
+        );
+        let push = { ...DEFAULT_SETTINGS.push, iosApp: true, remoteView: true };
+        const store = new Store(join(dir, 'voltran.db'));
+        const hub = new Hub({
+            store,
+            adapters: [],
+            scrollbackDir: dir,
+            notesDir: join(dir, 'notes'),
+            projectNotesDir: join(dir, 'project-notes'),
+            attachmentsDir: join(dir, 'attachments'),
+            hooksDir: join(dir, 'hooks'),
+            worktreesDir: join(dir, 'worktrees'),
+            pushDir: join(dir, 'push'),
+            url: 'http://127.0.0.1:1',
+            shell: '/bin/sh',
+            path: '/usr/bin:/bin',
+            baseEnv: {},
+            pushSettings: () => push,
+            pairingNetwork: () => ({ ip: '127.0.0.1', dnsName: null }),
+        });
+        try {
+            const project = hub.createProject({ path: dir });
+            await hub.createSession({ projectId: project.id, title: 'kept', panes: [{ adapter: 'shell' }] });
+            const read = async (request: unknown): Promise<unknown> => {
+                const port = JSON.parse(readFileSync(join(dir, 'push', 'door.json'), 'utf8')) as number;
+                const response = await fetch(`http://127.0.0.1:${port}/view`, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        k: sealKeyId(key),
+                        box: seal(Buffer.from(JSON.stringify(request)), key, 'voltran view request').toString('base64'),
+                    }),
+                });
+                if (response.status !== 200) {
+                    return response.status;
+                }
+                const { box } = (await response.json()) as { box: string };
+                return JSON.parse(unseal(Buffer.from(box, 'base64'), key, 'voltran view reply').toString());
+            };
+            hub.settingsChanged();
+            await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+            expect(await read({ op: 'state' })).toMatchObject({
+                ok: true,
+                view: {
+                    projects: [
+                        { id: project.id, sessions: [{ title: 'kept', panes: [{ adapter: 'shell', reads: false }] }] },
+                    ],
+                },
+            });
+            expect(JSON.stringify(await read({ op: 'state' }))).not.toContain(dir);
+            expect(await read({ op: 'conversation', pane: 'nope' })).toMatchObject({ ok: false });
+            expect(await read({ op: 'input', pane: 'x', text: 'rm -rf' })).toBe(403);
+
+            push = { ...push, remoteView: false };
+            hub.settingsChanged();
+            await expect(read({ op: 'state' })).rejects.toThrow();
+        } finally {
+            await hub.shutdown();
+        }
+    });
+
     it('drops panes that no longer exist from workspaces when it starts', async () => {
         const dir = mkdtempSync(join(tmpdir(), 'voltran-hub-'));
         cleanups.push(() => rmSync(dir, { recursive: true, force: true }));

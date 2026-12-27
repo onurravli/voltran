@@ -275,6 +275,10 @@ export function createVoltranServer(options: ServerOptions): Server {
         sendJson(res, 200, { ok: true });
     });
     route('PUT', '/api/push/apns', async (req, res) => sendJson(res, 200, hub.setApnsKey(await readJson(req))));
+    route('GET', '/api/prompts', (_req, res) => sendJson(res, 200, hub.listPrompts()));
+    route('POST', '/api/prompts/:id/answer', async (req, res, [id]) =>
+        sendJson(res, 200, hub.answerPrompt(id, (await readJson<{ option?: unknown }>(req)).option)),
+    );
     route('POST', '/api/push/send', async (req, res) => sendJson(res, 200, await hub.sendPush(await readJson(req))));
     route('POST', '/api/push/test', async (_req, res) => sendJson(res, 200, await hub.testPush()));
     route('POST', '/api/push/devices/:id/test', async (_req, res, [id]) => sendJson(res, 200, await hub.testPush(id)));
@@ -507,6 +511,16 @@ export function createVoltranServer(options: ServerOptions): Server {
             return;
         }
         const payload = await readJson<unknown>(req, HOOK_LIMIT);
+        const held = event === 'PermissionRequest' ? hub.holdPrompt(decodeURIComponent(paneId), secret, payload) : null;
+        if (held) {
+            res.on('close', () => {
+                if (!res.writableEnded && held.id) {
+                    hub.releasePrompt(held.id);
+                }
+            });
+            sendText(res, 200, await held.output, 'application/json');
+            return;
+        }
         const accepted = hub.hook(decodeURIComponent(paneId), event, secret, payload);
         sendJson(res, accepted ? 200 : 403, accepted ? { ok: true } : { error: 'hook refused' });
     };
