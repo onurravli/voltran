@@ -1,6 +1,7 @@
 import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { open, seal, sealKeyId } from './apns.ts';
+import type { Advertiser } from './discovery.ts';
 import { lanNetwork, type PairingNetwork } from './pairing.ts';
 import type { PushDevice, PushDevices } from './push.ts';
 
@@ -14,6 +15,8 @@ export interface AnswerDoorOptions {
     keepOpen?: () => boolean;
     // Remembers the port, because a phone learns the address from a notification and uses it later.
     portFile?: string;
+    // Announces the listener on the network while it is kept open, so a phone can find it by itself.
+    advertiser?: Pick<Advertiser, 'start' | 'stop'>;
     network?: () => PairingNetwork | null;
 }
 
@@ -85,6 +88,7 @@ export class AnswerDoor {
     private address: string | null = null;
     private failures = 0;
     private ip: string | null = null;
+    private port: number | null = null;
 
     constructor(options: AnswerDoorOptions) {
         this.options = options;
@@ -96,6 +100,7 @@ export class AnswerDoor {
 
     open(): Promise<string | null> {
         if (this.address && this.ip === (this.options.network ?? lanNetwork)()?.ip) {
+            this.announce();
             return Promise.resolve(this.address);
         }
         // The computer moved to another network: the old address leads nowhere.
@@ -137,8 +142,19 @@ export class AnswerDoor {
         });
         this.server = server;
         this.address = `http://${host}`;
+        this.port = port;
         this.failures = 0;
+        this.announce();
         return this.address;
+    }
+
+    // A listener that is open only for one prompt is not announced: its notification names it.
+    private announce(): void {
+        if (this.port !== null && this.options.keepOpen?.()) {
+            this.options.advertiser?.start(this.port);
+        } else {
+            this.options.advertiser?.stop();
+        }
     }
 
     private savedPort(): number {
@@ -237,6 +253,8 @@ export class AnswerDoor {
         this.server = null;
         this.address = null;
         this.ip = null;
+        this.port = null;
+        this.options.advertiser?.stop();
         if (server) {
             // The last answer closes the door from inside its own request, which still owes a reply.
             server.close();

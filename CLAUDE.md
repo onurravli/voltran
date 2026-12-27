@@ -239,7 +239,11 @@ changes) and adds `POST /view`: a sealed `{op: 'state'}` or `{op: 'conversation'
 answered from `phone-view.ts` (`phoneState`, `phoneConversation`: names and statuses, no paths or
 commands; prompts, replies and tool names, no thinking or tool output). It is read-only; keep it
 that way, and anything that would write needs a setting of its own. Every sealed notification
-carries the listener's address (`ApnsMessage.door`), which is how the phone finds it.
+carries the listener's address (`ApnsMessage.door`), and while the listener is kept open
+`discovery.ts` (`Advertiser`) announces it as `_voltran._tcp` through `dns-sd -R` or
+`avahi-publish-service`, in a shell wrapper that ends the tool when the daemon stops or dies. Anything
+on the network can announce that service, so the app treats an address found there only as a place
+to ask and trusts the sealed reply.
 
 **Diagnostics.** `daemon/src/doctor.ts` (`diagnose`) runs the checks behind `voltran doctor` and
 `GET /api/diagnostics`; `shared/src/diagnostics.ts` formats them and builds the pre-filled bug report
