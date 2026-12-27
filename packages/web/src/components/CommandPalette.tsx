@@ -444,6 +444,12 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
                     run: openSettingsInApp,
                 },
                 {
+                    id: 'phones',
+                    label: 'Phone notifications…',
+                    keywords: 'pair iphone mobile push notify away alerts',
+                    run: () => useUi.getState().openDialog({ kind: 'phones' }),
+                },
+                {
                     id: 'report-problem',
                     label: 'Report a problem…',
                     keywords: 'bug issue feedback doctor diagnostics github',

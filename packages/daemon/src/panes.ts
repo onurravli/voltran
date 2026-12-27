@@ -21,7 +21,14 @@ import {
 } from './adapters.ts';
 import { safeEqual } from './security.ts';
 import { findCodexSession } from './codex-session.ts';
-import { ActivityTracker, claudeTransition, codexTransition, OpencodeStatus, type StatusChange } from './status.ts';
+import {
+    ActivityTracker,
+    claudeTransition,
+    codexTransition,
+    OpencodeStatus,
+    type StatusChange,
+    type WaitReason,
+} from './status.ts';
 import { SubagentTracker, type SubagentLocation, type SubagentTranscript } from './subagents.ts';
 import {
     findClaudeTranscript,
@@ -58,6 +65,7 @@ interface Runtime {
     attachments: Set<Attachment>;
     tracker: ActivityTracker | null;
     hooked: boolean;
+    asking: boolean;
     opencode: OpencodeStatus | null;
     subagents: SubagentTracker;
     transcript: AgentTranscript | null;
@@ -77,8 +85,9 @@ export interface PaneManagerOptions {
     baseEnv: NodeJS.ProcessEnv;
     onChange: () => void;
     onPaneRecord: (pane: Pane) => void;
-    onAttention: (pane: Pane, status: AttentionStatus, body: string) => void;
+    onAttention: (pane: Pane, status: AttentionStatus, body: string, waitsFor?: WaitReason) => void;
     onExit?: (pane: Pane, exitCode: number) => void;
+    onUserInput?: () => void;
     onStatus?: (pane: Pane, previous: PaneStatus, change: StatusChange) => void;
     notes?: {
         guide: string;
@@ -158,6 +167,10 @@ export class PaneManager {
         }));
     }
 
+    status(id: string): PaneStatus | null {
+        return this.runtimes.get(id)?.state.status ?? null;
+    }
+
     pane(id: string): Pane | null {
         return this.runtimes.get(id)?.pane ?? null;
     }
@@ -213,8 +226,17 @@ export class PaneManager {
             return;
         }
         runtime.pty.write(data);
-        if (!isUserInput(data)) {
+        if (!isTyped(data)) {
             return;
+        }
+        this.options.onUserInput?.();
+        // Claude sends no hook when the user cancels a question, plan or permission prompt with Esc or ⌃C.
+        if (
+            runtime.pane.adapter === 'claude' &&
+            runtime.state.status === 'needs-input' &&
+            (data === '\x1b' || data === '\x03')
+        ) {
+            this.setStatus(runtime, { status: 'idle', detail: 'Interrupted' });
         }
         runtime.tracker?.input();
         if (runtime.state.status === 'done') {
@@ -264,10 +286,6 @@ export class PaneManager {
 
     running(id: string): boolean {
         return Boolean(this.runtimes.get(id)?.pty);
-    }
-
-    status(id: string): PaneStatus | null {
-        return this.runtimes.get(id)?.state.status ?? null;
     }
 
     resize(id: string, cols: number, rows: number): void {
@@ -413,9 +431,13 @@ export class PaneManager {
             runtime.state.subagents = runtime.subagents.list();
             this.notifyViewers(runtime, before);
         }
-        const change = claudeTransition(event, payload);
+        // A background subagent's tool calls go on while the main session waits for the user's answer.
+        const fromSubagent =
+            typeof payload.agent_id === 'string' && (event === 'PreToolUse' || event === 'PostToolUse');
+        const change = runtime.asking && fromSubagent ? null : claudeTransition(event, payload);
         if (change) {
             this.setStatus(runtime, change);
+            runtime.asking ||= event === 'PreToolUse' && change.status === 'needs-input';
         }
         if (!change || subagentsChanged) {
             this.options.onChange();
@@ -547,6 +569,7 @@ export class PaneManager {
             attachments: new Set(),
             tracker: null,
             hooked: false,
+            asking: false,
             opencode: pane.adapter === 'opencode' ? new OpencodeStatus() : null,
             subagents: new SubagentTracker(locateSubagent),
             transcript: null,
@@ -811,12 +834,15 @@ export class PaneManager {
         }
         runtime.state.status = change.status;
         runtime.state.detail = change.detail;
+        if (change.status !== 'needs-input') {
+            runtime.asking = false;
+        }
         if (previous !== change.status) {
             runtime.state.statusAt = Date.now();
         }
         this.options.onChange();
         if (previous !== change.status && isAttention(change.status)) {
-            this.options.onAttention(runtime.pane, change.status, change.detail ?? '');
+            this.options.onAttention(runtime.pane, change.status, change.detail ?? '', change.waitsFor);
         }
         if (previous !== change.status) {
             this.options.onStatus?.(runtime.pane, previous, change);
@@ -890,12 +916,13 @@ export class PaneManager {
     }
 }
 
-// Terminals emit focus reports (ESC [ I / ESC [ O) on their own when a pane gains or loses
-// focus; they say nothing about the user having read the pane.
-const FOCUS_REPORT = /\x1b\[[IO]/g;
+// xterm.js sends focus reports and answers a program's device, cursor, mode, window, keyboard and
+// colour queries through the same input channel as keystrokes, while nobody is at the keyboard.
+const TERMINAL_REPLY =
+    /\x1b\[[IO]|\x1b\[\?\d*u|\x1b\[[?>=]?[\d;]*(?:[cnRt]|\$y)|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\/g;
 
-function isUserInput(data: string): boolean {
-    return data.replace(FOCUS_REPORT, '').length > 0;
+export function isTyped(data: string): boolean {
+    return data.replace(TERMINAL_REPLY, '').length > 0;
 }
 
 function parsed(term: headless.Terminal, timeoutMs: number): Promise<void> {

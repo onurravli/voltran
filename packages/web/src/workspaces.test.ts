@@ -63,6 +63,7 @@ const app = {
     git: {},
     adapters: [],
     usage: null,
+    push: { devices: [], pairing: null, canPair: false },
     update: null,
 } as AppState;
 

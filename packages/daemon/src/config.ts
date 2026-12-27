@@ -18,6 +18,7 @@ export interface Config {
     attachmentsDir: string;
     worktreesDir: string;
     hooksDir: string;
+    pushDir: string;
     settingsFile: string;
     windowsFile: string;
     webDist: string;
@@ -65,6 +66,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         attachmentsDir: join(home, 'attachments'),
         worktreesDir: join(home, 'worktrees'),
         hooksDir: join(home, 'hooks'),
+        pushDir: join(home, 'push'),
         settingsFile: join(home, 'settings.json'),
         windowsFile: join(home, 'windows'),
         webDist: resolve(here, '../../web/dist'),
@@ -113,3 +115,7 @@ export function readOrCreateToken(config: Config): string {
     }
     return writeNewToken(config);
 }
+
+// A VPN or company proxy that inspects TLS signs with a root only the system trusts, and Node trusts
+// only its own roots: without this every push to a phone and every update check fails behind one.
+export const DAEMON_NODE_FLAGS = ['--use-system-ca'];

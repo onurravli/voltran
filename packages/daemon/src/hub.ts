@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
-import { basename, isAbsolute, resolve } from 'node:path';
+import { basename, isAbsolute, join, resolve } from 'node:path';
 import {
+    DEFAULT_SETTINGS,
     MAX_WORKSPACE_PANES,
     PROJECT_COLORS,
     insertPane,
@@ -48,6 +49,9 @@ import {
     type Usage,
     type Workspace,
     type ProjectGit,
+    type PushPairingView,
+    type PushState,
+    type Settings,
     type WorktreeChoice,
     type AdapterId,
     type CreateTaskBody,
@@ -79,7 +83,10 @@ import { PENDING_TITLE, SessionNamer } from './naming.ts';
 import { AttachmentRefused, AttachmentStore } from './attachments.ts';
 import { claudeCommands } from './commands.ts';
 import { NOTES_GUIDE, NotesRefused, NotesStore, PROJECT_NOTES_GUIDE } from './notes.ts';
+import { Pairing, type PairingOptions } from './pairing.ts';
 import { PaneManager } from './panes.ts';
+import { customMessage, PushDevices, PushNotifier, type PushNotifierOptions } from './push.ts';
+import type { WaitReason } from './status.ts';
 import { mergeUsage } from './statusline.ts';
 import type { Store } from './store.ts';
 import { TaskBoard, TaskRefused } from './tasks.ts';
@@ -111,6 +118,12 @@ export interface HubOptions {
     pullRequests?: () => boolean;
     worktreesDir: string;
     worktreeRunner?: WorktreeRunner;
+    pushDir: string;
+    pushSettings?: () => Settings['push'];
+    pushIcon?: string;
+    pushSender?: PushNotifierOptions['send'];
+    pairingNetwork?: PairingOptions['network'];
+    revealPairing?: PairingOptions['reveal'];
 }
 
 type Listener = (event: ServerEvent) => void;
@@ -211,6 +224,9 @@ export class Hub {
     private readonly attachments: AttachmentStore;
     private readonly claudeConfig: string | null;
     private readonly worktrees: Worktrees;
+    private readonly pushDevices: PushDevices;
+    private readonly push: PushNotifier;
+    private readonly pairing: Pairing;
     private readonly tasks: TaskBoard;
     private readonly store: Store;
     private readonly adapters: AdapterInfo[];
@@ -230,6 +246,28 @@ export class Hub {
             options.worktreesDir,
             options.worktreeRunner ?? worktreeRunner({ ...options.baseEnv, PATH: options.path }),
         );
+        this.pushDevices = new PushDevices(options.pushDir);
+        this.push = new PushNotifier({
+            devices: this.pushDevices,
+            settings: options.pushSettings ?? (() => DEFAULT_SETTINGS.push),
+            pending: (paneId, status) => this.panes.status(paneId) === status,
+            onChange: () => this.scheduleBroadcast(),
+            send: options.pushSender,
+        });
+        this.pairing = new Pairing({
+            devices: this.pushDevices,
+            folder: join(options.pushDir, 'pairing'),
+            iconFile: options.pushIcon,
+            onChange: () => this.scheduleBroadcast(),
+            onPaired: (device) => {
+                this.scheduleBroadcast();
+                this.push
+                    .test(device.id, 'Paired. This is how Voltran tells you an agent needs you.')
+                    .catch((error: unknown) => console.error('[voltran] could not send a push notification:', error));
+            },
+            network: options.pairingNetwork,
+            reveal: options.revealPairing,
+        });
         this.notes = new NotesStore({
             dir: options.notesDir,
             guide: NOTES_GUIDE,
@@ -271,8 +309,9 @@ export class Hub {
             baseEnv: options.baseEnv,
             onChange: () => this.scheduleBroadcast(),
             onPaneRecord: (pane) => this.store.updatePane(pane.id, pane),
-            onAttention: (pane, status, body) => this.attention(pane, status, body),
+            onAttention: (pane, status, body, waitsFor) => this.attention(pane, status, body, waitsFor),
             onExit: (pane, exitCode) => this.exited(pane, exitCode),
+            onUserInput: () => this.push.userInput(),
             onStatus: (pane, previous, change) =>
                 this.tasks?.statusChanged(pane.id, previous, change.status, change.detail),
             notes: {
@@ -343,8 +382,68 @@ export class Hub {
             git: this.git.snapshot(),
             adapters: this.adapters,
             usage: this.usage,
+            push: this.pushState(),
             update: this.update,
         };
+    }
+
+    private pushState(): PushState {
+        return {
+            devices: this.pushDevices.views(),
+            pairing: this.pairing.view(),
+            canPair: process.platform === 'darwin',
+        };
+    }
+
+    async startPairing(): Promise<PushPairingView> {
+        if (process.platform !== 'darwin') {
+            throw new HttpError(
+                501,
+                'Pairing a phone needs macOS for now: the pairing profile goes to the phone by AirDrop.',
+            );
+        }
+        try {
+            return await this.pairing.start();
+        } catch (error) {
+            throw new HttpError(503, error instanceof Error ? error.message : String(error));
+        }
+    }
+
+    stopPairing(): void {
+        this.pairing.stop();
+    }
+
+    removePushDevice(id: string): void {
+        if (!this.pushDevices.remove(id)) {
+            throw new HttpError(404, 'no such phone');
+        }
+        this.scheduleBroadcast();
+    }
+
+    async testPush(id?: string): Promise<PushState> {
+        if (id !== undefined && !this.pushDevices.list().some((device) => device.id === id)) {
+            throw new HttpError(404, 'no such phone');
+        }
+        if (this.pushDevices.list().length === 0) {
+            throw new HttpError(
+                409,
+                'No phone is paired. Pair one from the command palette: "Pair a phone for notifications".',
+            );
+        }
+        await this.push.test(id);
+        return this.pushState();
+    }
+
+    async sendPush(input: { title?: unknown; body?: unknown }): Promise<PushState> {
+        const message = customMessage(input.title, input.body);
+        if (!message) {
+            throw new HttpError(400, 'a notification needs a message');
+        }
+        if (this.pushDevices.list().length === 0) {
+            throw new HttpError(409, 'No phone is paired. `voltran notify pair` pairs one.');
+        }
+        await this.push.custom(message);
+        return this.pushState();
     }
 
     setUpdate(update: UpdateNotice | null): void {
@@ -375,6 +474,8 @@ export class Hub {
 
     shutdown(): Promise<void> {
         this.notes.close();
+        this.push.close();
+        this.pairing.stop();
         this.projectNotes.close();
         this.namingTimers.forEach(clearTimeout);
         this.namingTimers.clear();
@@ -1421,18 +1522,28 @@ export class Hub {
         });
     }
 
-    private attention(pane: Pane, status: AttentionStatus, body: string): void {
+    private attention(pane: Pane, status: AttentionStatus, body: string, waitsFor?: WaitReason): void {
         const session = this.store.getSession(pane.sessionId);
         if (!session) {
             return;
         }
+        const text = body ? `${pane.title}: ${body}` : pane.title;
         this.emit({
             type: 'attention',
             paneId: pane.id,
             sessionId: session.id,
             status,
             title: session.title,
-            body: body ? `${pane.title}: ${body}` : pane.title,
+            body: text,
+        });
+        this.push.attention({
+            paneId: pane.id,
+            status,
+            projectName: this.store.getProject(session.projectId)?.name ?? '',
+            agent: this.adapters.find((adapter) => adapter.id === pane.adapter)?.label ?? pane.title,
+            sessionTitle: session.title,
+            waitsFor,
+            body: text,
         });
     }
 

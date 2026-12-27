@@ -1,5 +1,8 @@
+import type { AttentionStatus } from './types.ts';
+
 export type Appearance = 'system' | 'dark' | 'light';
 export type SidebarPosition = 'left' | 'right';
+export type PushContent = 'minimal' | 'context' | 'full';
 export type LineNumbers = 'on' | 'relative' | 'off';
 export type CursorStyle = 'line' | 'block' | 'underline';
 export type CursorBlinking = 'blink' | 'smooth' | 'phase' | 'expand' | 'solid';
@@ -46,6 +49,7 @@ export interface Settings {
         autoSaveDelay: number;
     };
     git: { pullRequests: boolean };
+    push: { enabled: boolean; events: AttentionStatus[]; content: PushContent; delaySeconds: number };
     updates: { check: boolean };
     autoAgenticViewEnabled: boolean;
 }
@@ -58,6 +62,7 @@ export interface SettingsPatch {
     sidebar?: Partial<Settings['sidebar']>;
     editor?: Partial<Settings['editor']>;
     git?: Partial<Settings['git']>;
+    push?: Partial<Settings['push']>;
     updates?: Partial<Settings['updates']>;
     autoAgenticViewEnabled?: boolean;
 }
@@ -71,6 +76,9 @@ export interface SettingsState {
 
 export const APPEARANCES: readonly Appearance[] = ['system', 'dark', 'light'];
 export const SIDEBAR_POSITIONS: readonly SidebarPosition[] = ['left', 'right'];
+export const PUSH_CONTENTS: readonly PushContent[] = ['minimal', 'context', 'full'];
+export const PUSH_EVENTS: readonly AttentionStatus[] = ['needs-input', 'done', 'exited'];
+export const MAX_PUSH_DELAY_SECONDS = 3600;
 export const LINE_NUMBERS: readonly LineNumbers[] = ['on', 'relative', 'off'];
 export const CURSOR_STYLES: readonly CursorStyle[] = ['line', 'block', 'underline'];
 export const CURSOR_BLINKING: readonly CursorBlinking[] = ['blink', 'smooth', 'phase', 'expand', 'solid'];
@@ -148,6 +156,7 @@ export const DEFAULT_SETTINGS: Settings = {
         autoSaveDelay: 1000,
     },
     git: { pullRequests: true },
+    push: { enabled: true, events: ['needs-input'], content: 'context', delaySeconds: 30 },
     updates: { check: true },
     autoAgenticViewEnabled: false,
 };
@@ -213,6 +222,22 @@ const rulers: Check = (value) =>
 
 const flag: Check = (value) => (typeof value === 'boolean' ? null : 'must be true or false');
 
+const someOf =
+    (options: readonly string[]): Check =>
+    (value) =>
+        Array.isArray(value) &&
+        value.every((item) => typeof item === 'string' && options.includes(item)) &&
+        new Set(value).size === value.length
+            ? null
+            : `must be a list of ${quoted(options)}, each at most once`;
+
+const seconds =
+    (max: number): Check =>
+    (value) =>
+        typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= max
+            ? null
+            : `must be a whole number of seconds from 0 to ${max}`;
+
 type Path = [string] | [string, string];
 
 const LEAVES: { path: Path; check: Check }[] = [
@@ -254,6 +279,10 @@ const LEAVES: { path: Path; check: Check }[] = [
     { path: ['editor', 'autoSave'], check: oneOf(AUTO_SAVES) },
     { path: ['editor', 'autoSaveDelay'], check: wholeNumber(MIN_AUTO_SAVE_DELAY, MAX_AUTO_SAVE_DELAY) },
     { path: ['git', 'pullRequests'], check: flag },
+    { path: ['push', 'enabled'], check: flag },
+    { path: ['push', 'events'], check: someOf(PUSH_EVENTS) },
+    { path: ['push', 'content'], check: oneOf(PUSH_CONTENTS) },
+    { path: ['push', 'delaySeconds'], check: seconds(MAX_PUSH_DELAY_SECONDS) },
     { path: ['updates', 'check'], check: flag },
     { path: ['autoAgenticViewEnabled'], check: flag },
 ];
@@ -318,6 +347,7 @@ export function applySettingsPatch(settings: Settings, patch: SettingsPatch): Se
         sidebar: { ...settings.sidebar, ...patch.sidebar },
         editor: { ...settings.editor, ...patch.editor },
         git: { ...settings.git, ...patch.git },
+        push: { ...settings.push, ...patch.push },
         updates: { ...settings.updates, ...patch.updates },
         autoAgenticViewEnabled: patch.autoAgenticViewEnabled ?? settings.autoAgenticViewEnabled,
     };

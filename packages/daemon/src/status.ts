@@ -1,16 +1,23 @@
 import type { PaneStatus } from '@voltran/shared';
 import type { ClaudeHookEvent, CodexHookEvent, OpencodeEvent } from './adapters.ts';
 
+// What a pane waits for, without the agent's words: the only part of a question a phone may be told.
+export interface WaitReason {
+    kind: 'question' | 'permission' | 'plan';
+    tool?: string;
+}
+
 export interface StatusChange {
     status: PaneStatus;
     detail: string | null;
+    waitsFor?: WaitReason;
 }
 
 // Agents and hook payloads write these texts, and `voltran status` prints them to a terminal, where
 // an escape sequence could hide or forge lines.
 export const withoutControls = (text: string): string => text.replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
 
-const oneLine = (value: unknown, max: number): string | null => {
+export const oneLine = (value: unknown, max: number): string | null => {
     if (typeof value !== 'string') {
         return null;
     }
@@ -21,6 +28,34 @@ const oneLine = (value: unknown, max: number): string | null => {
     return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 };
 
+const toolName = (value: unknown): string | undefined => {
+    const name = oneLine(value, 40);
+    return name && /^[\w.:-]+$/.test(name) ? name : undefined;
+};
+
+// Claude sends no Notification while it asks a question or shows a plan for approval; the tool call
+// itself is the only sign that it waits for the user.
+function claudeToolWaits(payload: Record<string, unknown>): StatusChange | null {
+    const input =
+        payload.tool_input && typeof payload.tool_input === 'object'
+            ? (payload.tool_input as Record<string, unknown>)
+            : {};
+    if (payload.tool_name === 'AskUserQuestion') {
+        const first = Array.isArray(input.questions)
+            ? (input.questions[0] as Record<string, unknown> | undefined)
+            : undefined;
+        return {
+            status: 'needs-input',
+            detail: oneLine(first?.question, 200) ?? 'Claude is asking you a question',
+            waitsFor: { kind: 'question' },
+        };
+    }
+    if (payload.tool_name === 'ExitPlanMode') {
+        return { status: 'needs-input', detail: 'Plan ready for review', waitsFor: { kind: 'plan' } };
+    }
+    return null;
+}
+
 export function claudeTransition(event: ClaudeHookEvent, payload: Record<string, unknown>): StatusChange | null {
     switch (event) {
         case 'SessionStart':
@@ -28,6 +63,7 @@ export function claudeTransition(event: ClaudeHookEvent, payload: Record<string,
         case 'UserPromptSubmit':
             return { status: 'working', detail: oneLine(payload.prompt, 160) };
         case 'PreToolUse':
+            return claudeToolWaits(payload) ?? { status: 'working', detail: oneLine(payload.tool_name, 80) };
         case 'PostToolUse':
             return { status: 'working', detail: oneLine(payload.tool_name, 80) };
         case 'Notification': {
@@ -35,7 +71,12 @@ export function claudeTransition(event: ClaudeHookEvent, payload: Record<string,
             if (kind === 'idle_prompt' || kind === 'auth_success') {
                 return null;
             }
-            return { status: 'needs-input', detail: oneLine(payload.message, 200) ?? 'Waiting for your input' };
+            const detail = oneLine(payload.message, 200) ?? 'Waiting for your input';
+            if (kind !== 'permission_prompt') {
+                return { status: 'needs-input', detail };
+            }
+            const tool = toolName(/permission to use (\S+)/.exec(detail)?.[1]);
+            return { status: 'needs-input', detail, waitsFor: { kind: 'permission', ...(tool ? { tool } : {}) } };
         }
         case 'Stop':
             return { status: 'done', detail: oneLine(payload.last_assistant_message, 280) };
@@ -64,8 +105,12 @@ export function codexTransition(
                 payload.tool_input && typeof payload.tool_input === 'object'
                     ? (payload.tool_input as Record<string, unknown>)
                     : {};
-            const tool = oneLine(payload.tool_name, 40) ?? 'a tool';
-            return { status: 'needs-input', detail: oneLine(input.description, 200) ?? `Allow ${tool}?` };
+            const tool = toolName(payload.tool_name);
+            return {
+                status: 'needs-input',
+                detail: oneLine(input.description, 200) ?? `Allow ${tool ?? 'a tool'}?`,
+                waitsFor: { kind: 'permission', ...(tool ? { tool } : {}) },
+            };
         }
         case 'Stop':
             return { status: 'done', detail: oneLine(payload.last_assistant_message, 280) };
@@ -80,7 +125,7 @@ const MAX_REQUEST_ID = 128;
 const MAX_PENDING = 64;
 
 export class OpencodeStatus {
-    private readonly pending = new Map<string, string>();
+    private readonly pending = new Map<string, StatusChange>();
 
     transition(event: OpencodeEvent, payload: Record<string, unknown>, current: PaneStatus): StatusChange | null {
         switch (event) {
@@ -100,13 +145,19 @@ export class OpencodeStatus {
                     ? payload.resources.filter((value) => typeof value === 'string').join(' ')
                     : '';
                 const action = oneLine(payload.action, 40) ?? 'a tool';
-                return this.ask(
-                    payload.request_id,
-                    oneLine(resources ? `Allow ${action}: ${resources}` : `Allow ${action}?`, 200) ?? '',
-                );
+                const tool = toolName(payload.action);
+                return this.ask(payload.request_id, {
+                    status: 'needs-input',
+                    detail: oneLine(resources ? `Allow ${action}: ${resources}` : `Allow ${action}?`, 200) ?? '',
+                    waitsFor: { kind: 'permission', ...(tool ? { tool } : {}) },
+                });
             }
             case 'Question':
-                return this.ask(payload.request_id, oneLine(payload.message, 200) ?? 'OpenCode has a question');
+                return this.ask(payload.request_id, {
+                    status: 'needs-input',
+                    detail: oneLine(payload.message, 200) ?? 'OpenCode has a question',
+                    waitsFor: { kind: 'question' },
+                });
             case 'PermissionReplied':
             case 'QuestionAnswered': {
                 if (
@@ -117,9 +168,7 @@ export class OpencodeStatus {
                     return null;
                 }
                 const next = [...this.pending.values()][0];
-                return next === undefined
-                    ? { status: 'working', detail: null }
-                    : { status: 'needs-input', detail: next };
+                return next ?? { status: 'working', detail: null };
             }
             case 'TurnEnd':
                 this.pending.clear();
@@ -143,14 +192,14 @@ export class OpencodeStatus {
         this.pending.clear();
     }
 
-    private ask(requestId: unknown, detail: string): StatusChange {
+    private ask(requestId: unknown, change: StatusChange): StatusChange {
         if (typeof requestId === 'string' && requestId.length <= MAX_REQUEST_ID) {
-            this.pending.set(requestId, detail);
+            this.pending.set(requestId, change);
             if (this.pending.size > MAX_PENDING) {
                 this.pending.delete(this.pending.keys().next().value!);
             }
         }
-        return { status: 'needs-input', detail };
+        return change;
     }
 }
 

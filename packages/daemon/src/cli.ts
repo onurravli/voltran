@@ -10,9 +10,12 @@ import {
     type CreateSessionBody,
     type PaneSpec,
     type Project,
+    type PushPairingView,
+    type PushState,
 } from '@voltran/shared';
 import { resolveShellPath } from './adapters.ts';
 import {
+    DAEMON_NODE_FLAGS,
     DEV_WEB_PORT,
     REPO_ROOT,
     ensureHome,
@@ -52,6 +55,9 @@ Usage:
   voltran restart                      restart the daemon to load new code; takes up's options
   voltran autostart [on|off]           start the daemon when you log in
   voltran signout                      sign out every window and replace the token
+  voltran notify [pair|test]           list paired phones, pair one (macOS) or send them a test notification
+  voltran notify send <message> [--title <title>]
+                                       send your own notification to every paired phone
   voltran doctor [--report]            check the installation; --report opens a bug report with the result
   voltran version                      print the installed version
 
@@ -139,7 +145,7 @@ function ensureUiBuilt(config: Config): void {
 
 export function startDaemonProcess(config: Config): void {
     const log = openSync(privateFile(config.logFile), 'a');
-    const child = spawn(process.execPath, [DAEMON_ENTRY], {
+    const child = spawn(process.execPath, [...DAEMON_NODE_FLAGS, DAEMON_ENTRY], {
         cwd: config.home,
         detached: true,
         stdio: ['ignore', log, log],
@@ -557,6 +563,89 @@ async function signout(): Promise<void> {
     console.log('Signed out every window. `voltran up` signs this computer in again.');
 }
 
+export function customNotification(args: string[]): { title?: string; body: string } | null {
+    const words: string[] = [];
+    let title: string | undefined;
+    for (let index = 0; index < args.length; index++) {
+        if (args[index] === '--title') {
+            title = args[++index];
+            if (title === undefined) {
+                return null;
+            }
+        } else {
+            words.push(args[index]);
+        }
+    }
+    const body = words.join(' ');
+    return body.trim() ? { ...(title === undefined ? {} : { title }), body } : null;
+}
+
+async function notify(args: string[]): Promise<void> {
+    const api = client();
+    if (!(await isRunning(api))) {
+        console.error('voltran notify: the daemon is not running. Start it with `voltran up`.');
+        process.exit(1);
+    }
+    if (args[0] !== undefined && args[0] !== 'pair' && args[0] !== 'test' && args[0] !== 'send') {
+        console.error(
+            `voltran notify: unknown command "${args[0]}". Use \`voltran notify\`, \`voltran notify pair\`, \`voltran notify test\` or \`voltran notify send <message>\`.`,
+        );
+        process.exit(1);
+    }
+    const custom = args[0] === 'send' ? customNotification(args.slice(1)) : null;
+    if (args[0] === 'send' && !custom) {
+        console.error('Usage: voltran notify send <message> [--title <title>]');
+        process.exit(1);
+    }
+    try {
+        const { push } = await api.request<Partial<AppState>>('GET', '/api/state');
+        if (!push) {
+            console.error(
+                'voltran notify: the running daemon is older than this command. Run `voltran restart` first.',
+            );
+            process.exit(1);
+        }
+        if (args[0] === 'pair') {
+            const pairing = await api.request<PushPairingView>('POST', '/api/push/pairing');
+            console.log(
+                `Pairing is open until ${new Date(pairing.expiresAt).toLocaleTimeString()} on this network only.`,
+            );
+            console.log('A Finder window shows two files. AirDrop them to your iPhone, in order:');
+            console.log('  1. the profile: Settings → Profile Downloaded → Install, then');
+            console.log('     General → About → Certificate Trust Settings → turn on "Voltran pairing"');
+            console.log('  2. the link: Share → Add to Home Screen, open Voltran from there, Enable notifications');
+            console.log(`The profile's SHA-256 fingerprint is ${pairing.fingerprint}`);
+            console.log(
+                'Once paired, delete the profile (General → VPN & Device Management); notifications keep working.',
+            );
+            return;
+        }
+        if (args[0] === 'test' || custom) {
+            const state = custom
+                ? await api.request<PushState>('POST', '/api/push/send', custom)
+                : await api.request<PushState>('POST', '/api/push/test');
+            for (const device of state.devices) {
+                console.log(`${device.name}: ${device.lastError ?? 'sent'}`);
+            }
+            return;
+        }
+        if (push.devices.length === 0) {
+            console.log('No phone is paired. `voltran notify pair` pairs one.');
+        }
+        for (const device of push.devices) {
+            const sent = device.lastSentAt
+                ? `last sent ${new Date(device.lastSentAt).toLocaleString()}`
+                : 'nothing sent yet';
+            console.log(
+                `${device.name}, paired ${new Date(device.pairedAt).toLocaleDateString()}: ${device.lastError ?? sent}`,
+            );
+        }
+    } catch (error) {
+        console.error(`voltran notify: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+    }
+}
+
 // Reads the token without creating it, so a check on a broken install changes nothing.
 async function daemonInfo(config: Config): Promise<DaemonInfo | null> {
     try {
@@ -610,6 +699,8 @@ export async function runCli(argv: string[]): Promise<void> {
             return autostart(args);
         case 'signout':
             return signout();
+        case 'notify':
+            return notify(args);
         case 'doctor':
             return doctor(args);
         case 'version':

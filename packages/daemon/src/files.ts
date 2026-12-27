@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
     closeSync,
     constants,
@@ -544,5 +544,17 @@ export class ProjectFiles {
             default:
                 throw new FilesError(400, 'action must be create, rename, trash or delete');
         }
+    }
+}
+
+// A fresh name opened with O_EXCL, then a rename: nothing already in the folder, such as a link an
+// agent planted, is ever written through.
+export function replaceFile(dir: string, name: string, content: string, mode: number): void {
+    const temporary = join(dir, `.${name}.${randomBytes(8).toString('hex')}.tmp`);
+    try {
+        writeFileSync(temporary, content, { mode, flag: 'wx' });
+        renameSync(temporary, join(dir, name));
+    } finally {
+        rmSync(temporary, { force: true });
     }
 }

@@ -28,6 +28,7 @@ export type Dialog =
     | { kind: 'shortcuts' }
     | { kind: 'palette' }
     | { kind: 'about' }
+    | { kind: 'phones' }
     | {
           kind: 'task';
           projectId: string;
@@ -270,6 +271,7 @@ function shownSettings(state: UiState): Settings {
         sidebar: { position: state.sidebarPosition },
         editor: state.settingsFile?.settings.editor ?? DEFAULT_SETTINGS.editor,
         git: state.settingsFile?.settings.git ?? DEFAULT_SETTINGS.git,
+        push: state.settingsFile?.settings.push ?? DEFAULT_SETTINGS.push,
         updates: state.settingsFile?.settings.updates ?? DEFAULT_SETTINGS.updates,
         autoAgenticViewEnabled:
             state.settingsFile?.settings.autoAgenticViewEnabled ?? DEFAULT_SETTINGS.autoAgenticViewEnabled,

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { arch, homedir } from 'node:os';
 import { basename, join } from 'node:path';
+import { connect, getCACertificates, rootCertificates } from 'node:tls';
 import { parse } from 'jsonc-parser';
 import { parseSettings, type CheckStatus, type DiagnosticCheck, type Diagnostics } from '@voltran/shared';
 import { findOnPath } from './adapters.ts';
@@ -9,6 +10,7 @@ import { REPO_ROOT, voltranVersion, type Config } from './config.ts';
 import { SYSTEMD_UNIT_FILE, findChrome } from './linux.ts';
 import { CHROME, LAUNCH_AGENT_FILE, installedChromeApp } from './macos.ts';
 import { withoutControls } from './status.ts';
+import { isCertificateError } from './webpush.ts';
 import { fetchLatest, isNewer, skipReason, upgradeCommand, type Fetch } from './updates.ts';
 
 export const MIN_NODE = '22.18.0';
@@ -192,6 +194,96 @@ function browserCheck(config: Config): DiagnosticCheck {
         : check('Window', 'off', 'Chrome not found; opens in the default browser');
 }
 
+function pairedEndpoints(config: Config): string[] {
+    try {
+        const devices = JSON.parse(readFileSync(join(config.pushDir, 'devices.json'), 'utf8')) as unknown;
+        return Array.isArray(devices)
+            ? devices.map((device: { subscription?: { endpoint?: unknown } }) =>
+                  typeof device?.subscription?.endpoint === 'string' ? device.subscription.endpoint : '',
+              )
+            : [];
+    } catch {
+        return [];
+    }
+}
+
+// Only a count: the endpoints are secrets, and the pairing address would put the LAN in a public issue.
+async function phonesCheck(config: Config, path: string): Promise<DiagnosticCheck> {
+    const count = pairedEndpoints(config).length;
+    const openssl = process.platform === 'darwin' ? await run('openssl', ['version'], path) : null;
+    const pairing =
+        process.platform !== 'darwin'
+            ? 'pairing needs macOS'
+            : openssl
+              ? 'pairing ready'
+              : 'openssl not found, so a phone cannot pair';
+    const paired = count === 0 ? 'none paired' : count === 1 ? '1 paired' : `${count} paired`;
+    return check(
+        'Phone notifications',
+        process.platform === 'darwin' && !openssl ? 'warn' : count > 0 ? 'ok' : 'off',
+        `${paired}; ${pairing}`,
+    );
+}
+
+// The error code of a TLS handshake with the given roots (Node's own when undefined), or null when it worked.
+export type TlsProbe = (host: string, ca: string[] | undefined) => Promise<string | null>;
+
+const probeTls: TlsProbe = (host, ca) =>
+    new Promise((done) => {
+        const socket = connect({ host, port: 443, servername: host, ca, timeout: 5000 }, () => {
+            socket.end();
+            done(null);
+        });
+        socket.on('timeout', () => {
+            socket.destroy();
+            done('ETIMEDOUT');
+        });
+        socket.on('error', (error: NodeJS.ErrnoException) => done(error.code ?? 'ERROR'));
+    });
+
+function systemRoots(): string[] {
+    try {
+        return getCACertificates('system');
+    } catch {
+        return [];
+    }
+}
+
+// A host is no secret, unlike the rest of an endpoint. Asks only the push services phones are paired with.
+export async function pushServiceCheck(
+    endpoints: string[],
+    probe: TlsProbe = probeTls,
+    system: string[] = systemRoots(),
+): Promise<DiagnosticCheck> {
+    const hosts = [
+        ...new Set(endpoints.flatMap((endpoint) => (URL.canParse(endpoint) ? [new URL(endpoint).hostname] : []))),
+    ];
+    if (hosts.length === 0) {
+        return check('Push service', 'off', 'no phone paired');
+    }
+    const results = await Promise.all(
+        hosts.map(async (host): Promise<DiagnosticCheck> => {
+            const own = await probe(host, undefined);
+            if (own === null) {
+                return check('Push service', 'ok', `reaches ${host}`);
+            }
+            if (!isCertificateError(own)) {
+                return check('Push service', 'warn', `cannot reach ${host} (${own}); a VPN or firewall may block it`);
+            }
+            const withSystem = system.length > 0 ? await probe(host, [...rootCertificates, ...system]) : own;
+            if (withSystem !== null) {
+                return check(
+                    'Push service',
+                    'warn',
+                    `${host} answers with a certificate this computer does not trust (${withSystem}): a VPN or proxy inspects TLS`,
+                );
+            }
+            return check('Push service', 'ok', `reaches ${host} through TLS inspection, which the system trusts`);
+        }),
+    );
+    return results.find((result) => result.status !== 'ok') ?? results[0];
+}
+
 function updateSetting(file: string): boolean {
     try {
         return parseSettings(parse(readFileSync(file, 'utf8'), [], { allowTrailingComma: true })).settings.updates
@@ -258,6 +350,8 @@ export async function diagnose(options: DiagnoseOptions): Promise<Diagnostics> {
         toolCheck('GitHub CLI', 'gh', 'not found; sessions show no pull requests', path),
         browserCheck(config),
         autostartCheck(),
+        phonesCheck(config, path),
+        pushServiceCheck(pairedEndpoints(config)),
     ]);
     return { version, platform, node, checks: checks.map((entry) => ({ ...entry, detail: redactHome(entry.detail) })) };
 }

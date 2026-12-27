@@ -263,6 +263,36 @@ Panes that need you collect in the **Needs you** tray at the bottom of the sideb
 and as desktop notifications once you turn alerts on. While any agent in a project is working, a
 light sweeps along the line in the project's colour under the session's title bar.
 
+### Phone notifications
+
+Voltran can tell your iPhone when an agent needs you while you are away from the computer. ⌘K →
+**Phone notifications…** → **Pair an iPhone** (or `voltran notify pair`) opens a Finder window with two
+files to AirDrop to the phone, which must be on the same Wi-Fi:
+
+1. **Voltran pairing.mobileconfig**: install it in Settings → Profile Downloaded, then turn it on
+   under General → About → Certificate Trust Settings.
+2. **Open Voltran pairing**: in Safari, Share → Add to Home Screen; open Voltran from the home
+   screen and tap Enable notifications.
+
+A test notification arrives, and you can delete the profile right away (General → VPN & Device
+Management): notifications keep working without it.
+
+A notification goes out when a pane still needs you `push.delaySeconds` (30) seconds later and you
+have not typed in any pane meanwhile; panes that need you together go out as one message, at most
+one a minute. By default it names the project, the agent, the session and what kind of answer it
+waits for, such as "checkout · Claude wants to use Bash", and nothing the agent wrote. The dialog
+can cut that down to only that something needs you, or add what the agent says, which may include a
+command. `voltran notify test` sends a test to every paired phone, and
+`voltran notify send "Build finished" --title Deploy` sends a message of your own at once, whatever
+`push.enabled` says, so a script can tell you when it is done. Pairing needs macOS; sending works everywhere.
+
+There is no Voltran server and no account. The daemon encrypts each message for your phone alone
+and hands it to Apple's push service, which delivers it without being able to read it. Only pairing needs
+the phone and the computer on the same network: after that the phone gets notifications anywhere,
+and the computer only needs to reach Apple, through a VPN too. The daemon trusts the certificates
+your system trusts, so a company proxy that inspects TLS does not stop it (the proxy sees that a
+notification went out, not what it says); `voltran doctor` checks the way to the push service.
+
 ### Usage limits
 
 With a Claude Pro or Max login, the bottom of the sidebar shows how much of your five-hour and weekly
@@ -489,6 +519,12 @@ the default app**, it opens in your system's editor instead. The file takes comm
     },
     "git": { "pullRequests": true },   // look up each branch's pull request with gh
     "updates": { "check": true },      // say when a newer Voltran is on npm
+    "push": {
+        "enabled": true,               // notify paired phones
+        "events": ["needs-input"],     // also "done" and "exited"
+        "content": "context",          // "minimal", "context" or "full"
+        "delaySeconds": 30             // how long a pane waits before your phone hears of it
+    },
     "autoAgenticViewEnabled": false    // open the agents view when an agent delegates
 }
 ```
@@ -608,7 +644,17 @@ A local server that can start processes is reachable from every web page you ope
   planted, and gives Claude the notes through the daemon rather than by reading the agent's folder;
 - keeps `~/.voltran` at mode 0700 and its files at 0600, and refuses a home another user owns;
 - drops control characters from session titles and status lines taken from what agents report, so
-  `voltran status` never writes an agent's escape sequence to your terminal.
+  `voltran status` never writes an agent's escape sequence to your terminal;
+- pairs a phone through a listener on your Wi-Fi or Ethernet address that is open for at most ten
+  minutes, answers only behind a single-use code, closes after ten wrong ones and once a phone has
+  paired, and serves nothing but the pairing page. Its certificate authority is new for each pairing,
+  valid for a day, limited by name constraints to that one address, and its key is deleted once it
+  has signed the listener's certificate, so the profile on the phone can never vouch for anything
+  else;
+- posts notifications only to the push services browsers subscribe with (Apple, Google, Mozilla,
+  Microsoft), so a forged subscription cannot point the daemon at your network, encrypts each one
+  for the phone (RFC 8291), and keeps the push endpoints and its signing key in `~/.voltran/push`,
+  out of the API, the windows and `voltran doctor`.
 
 The daemon makes one request of its own to the internet: to tell you about a new version, it asks
 `https://registry.npmjs.org/voltran/latest` for the latest version number when it starts and then once

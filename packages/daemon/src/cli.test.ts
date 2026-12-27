@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { autostartProgram, parseNewArgs } from './cli.ts';
+import { autostartProgram, customNotification, parseNewArgs } from './cli.ts';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -104,5 +104,21 @@ describe('parseNewArgs', () => {
         expect(() => parseNewArgs(['--title'])).toThrow('--title needs a value');
         expect(() => parseNewArgs(['--claude'])).toThrow('unknown option --claude');
         expect(() => parseNewArgs(['a', 'b'])).toThrow('one folder at most');
+    });
+});
+
+describe('customNotification', () => {
+    it('joins the words into the message and takes a title from anywhere', () => {
+        expect(customNotification(['Build finished'])).toEqual({ body: 'Build finished' });
+        expect(customNotification(['Build', '--title', 'Deploy', 'finished'])).toEqual({
+            title: 'Deploy',
+            body: 'Build finished',
+        });
+    });
+
+    it('wants a message, and a value for --title', () => {
+        expect(customNotification([])).toBeNull();
+        expect(customNotification(['--title', 'Deploy'])).toBeNull();
+        expect(customNotification(['Done', '--title'])).toBeNull();
     });
 });

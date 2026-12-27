@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AttentionStatus, Pane } from '@voltran/shared';
-import { PaneManager, type PaneClient, type PaneManagerOptions } from './panes.ts';
+import { PaneManager, isTyped, type PaneClient, type PaneManagerOptions } from './panes.ts';
 
 interface Recorded {
     records: Pane[];
@@ -459,5 +459,108 @@ describe('PaneManager', () => {
         internals.maintain();
         expect(view(manager, pane.id)).toMatchObject({ status: 'needs-input', detail: 'Waiting at a startup prompt' });
         runtime.pty = null;
+    });
+
+    it('ends a Claude question the user cancels with Esc, and only then', () => {
+        const { manager } = setup();
+        const pane = makePane({ adapter: 'claude', command: null });
+        manager.add(pane);
+        const internals = manager as unknown as { runtimes: Map<string, { hookSecret: string | null; pty: unknown }> };
+        const runtime = internals.runtimes.get(pane.id)!;
+        runtime.hookSecret = 'per-spawn-secret';
+        runtime.pty = { process: 'claude', write: () => undefined };
+
+        manager.hook(pane.id, 'per-spawn-secret', 'PreToolUse', {
+            tool_name: 'AskUserQuestion',
+            tool_input: { questions: [{ question: 'Which branch?' }] },
+        });
+        expect(view(manager, pane.id)).toMatchObject({ status: 'needs-input', detail: 'Which branch?' });
+        manager.input(pane.id, '\x1b[?1;2c\x1b]11;rgb:0/0/0\x07');
+        expect(view(manager, pane.id).status).toBe('needs-input');
+
+        manager.input(pane.id, '\x1b[B');
+        manager.input(pane.id, '2');
+        expect(view(manager, pane.id).status).toBe('needs-input');
+
+        manager.input(pane.id, '\x1b');
+        expect(view(manager, pane.id)).toMatchObject({ status: 'idle', detail: 'Interrupted' });
+        runtime.pty = null;
+    });
+
+    it('keeps a Claude question open while a background subagent calls tools', () => {
+        const { manager } = setup();
+        const pane = makePane({ adapter: 'claude', command: null });
+        manager.add(pane);
+        const internals = manager as unknown as Internals;
+        internals.runtimes.get(pane.id)!.hookSecret = 'per-spawn-secret';
+
+        manager.hook(pane.id, 'per-spawn-secret', 'PreToolUse', { tool_name: 'ExitPlanMode' });
+        manager.hook(pane.id, 'per-spawn-secret', 'PreToolUse', { tool_name: 'Bash', agent_id: 'a1' });
+        manager.hook(pane.id, 'per-spawn-secret', 'PostToolUse', { tool_name: 'Bash', agent_id: 'a1' });
+        expect(view(manager, pane.id)).toMatchObject({ status: 'needs-input', detail: 'Plan ready for review' });
+
+        manager.hook(pane.id, 'per-spawn-secret', 'PostToolUse', { tool_name: 'ExitPlanMode' });
+        expect(view(manager, pane.id).status).toBe('working');
+        manager.hook(pane.id, 'per-spawn-secret', 'Notification', {
+            notification_type: 'permission_prompt',
+            message: 'Allow Bash?',
+        });
+        manager.hook(pane.id, 'per-spawn-secret', 'PostToolUse', { tool_name: 'Bash', agent_id: 'a1' });
+        expect(view(manager, pane.id).status).toBe('working');
+    });
+
+    it('keeps a finished pane done when the terminal answers a query on its own', () => {
+        const { manager } = setup();
+        const pane = makePane({ adapter: 'claude', command: null });
+        manager.add(pane);
+        const internals = manager as unknown as { runtimes: Map<string, { hookSecret: string | null; pty: unknown }> };
+        const runtime = internals.runtimes.get(pane.id)!;
+        runtime.hookSecret = 'per-spawn-secret';
+        runtime.pty = { process: 'claude', write: () => undefined };
+        manager.hook(pane.id, 'per-spawn-secret', 'Stop', { last_assistant_message: 'Fixed.' });
+        manager.input(pane.id, '\x1b[12;5R');
+        expect(view(manager, pane.id).status).toBe('done');
+        manager.input(pane.id, 'a');
+        expect(view(manager, pane.id).status).toBe('idle');
+        runtime.pty = null;
+    });
+});
+
+describe('isTyped', () => {
+    it('ignores what xterm.js answers to a program on its own', () => {
+        for (const reply of [
+            '\x1b[I',
+            '\x1b[O',
+            '\x1b[?1;2c',
+            '\x1b[>0;276;0c',
+            '\x1b[0n',
+            '\x1b[24;80R',
+            '\x1b[?2026;2$y',
+            '\x1b[8;24;80t',
+            '\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\',
+            '\x1b]10;rgb:ffff/ffff/ffff\x07',
+            '\x1bP>|xterm.js(5.5.0)\x1b\\',
+            '\x1b[?0u',
+            '\x1b[?1;2c\x1b]11;rgb:0/0/0\x07',
+        ]) {
+            expect(isTyped(reply), JSON.stringify(reply)).toBe(false);
+        }
+    });
+
+    it('counts keys, pastes and clicks', () => {
+        for (const input of [
+            'a',
+            '\r',
+            '\x03',
+            '\x1b',
+            '\x1b[A',
+            '\x1bOP',
+            '\x1b[15~',
+            '\x1b[200~text\x1b[201~',
+            '\x1b[<0;10;5M',
+            '\x1b[I\r',
+        ]) {
+            expect(isTyped(input), JSON.stringify(input)).toBe(true);
+        }
     });
 });
